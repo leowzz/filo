@@ -227,7 +227,15 @@ impl StorageService {
         for session in &mut catalog.sessions {
             session.undo.retain(|undo| undo.before != undo.after);
         }
-        *self.photo_catalog_cache.write().await = Some((revision, catalog.clone()));
+        {
+            let mut guard = self.photo_catalog_cache.write().await;
+            if guard
+                .as_ref()
+                .is_none_or(|(cached_rev, _)| *cached_rev < revision)
+            {
+                *guard = Some((revision, catalog.clone()));
+            }
+        }
         Ok((revision, catalog))
     }
     async fn load_photos(&self) -> StorageResult<(i64, PhotoCatalog)> {
@@ -247,7 +255,14 @@ impl StorageService {
         };
         match result {
             Ok(()) => {
-                *self.photo_catalog_cache.write().await = Some((revision + 1, catalog.clone()));
+                let mut guard = self.photo_catalog_cache.write().await;
+                let next_rev = revision + 1;
+                if guard
+                    .as_ref()
+                    .is_none_or(|(cached_rev, _)| *cached_rev < next_rev)
+                {
+                    *guard = Some((next_rev, catalog.clone()));
+                }
                 Ok(())
             }
             Err(error) => {

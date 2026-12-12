@@ -179,13 +179,15 @@ impl StorageService {
     }
 
     pub async fn invalidate_backend(&self, volume_id: Uuid) {
+        let mut backends = self.backends.write().await;
         self.backend_epoch.fetch_add(1, Ordering::AcqRel);
-        self.backends.write().await.remove(&volume_id);
+        backends.remove(&volume_id);
     }
 
     pub async fn invalidate_all_backends(&self) {
+        let mut backends = self.backends.write().await;
         self.backend_epoch.fetch_add(1, Ordering::AcqRel);
-        self.backends.write().await.clear();
+        backends.clear();
     }
 
     pub async fn invalidate_photo_catalog_cache(&self) {
@@ -272,8 +274,11 @@ impl StorageService {
                 }
             }
         };
-        if self.backend_epoch.load(Ordering::Acquire) == epoch {
-            self.backends.write().await.insert(id, cached.clone());
+        {
+            let mut backends = self.backends.write().await;
+            if self.backend_epoch.load(Ordering::Acquire) == epoch {
+                backends.insert(id, cached.clone());
+            }
         }
         Ok(cached.backend)
     }

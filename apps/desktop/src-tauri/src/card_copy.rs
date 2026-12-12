@@ -675,6 +675,18 @@ impl Drop for TempFileGuard {
     }
 }
 
+fn clear_readonly_if_needed(path: &Path) {
+    if let Ok(meta) = fs::symlink_metadata(path) {
+        if meta.file_type().is_file() {
+            let mut perms = meta.permissions();
+            if perms.readonly() {
+                perms.set_readonly(false);
+                let _ = fs::set_permissions(path, perms);
+            }
+        }
+    }
+}
+
 fn copy_directory_safe(
     source: &Path,
     destination: &Path,
@@ -702,7 +714,32 @@ fn copy_directory_safe(
 
     let mut dirs = Vec::new();
     let mut files = Vec::new();
-    scan_source_tree(&source, &source, cancelled, &mut dirs, &mut files)?;
+    if let Err(err) = scan_source_tree(&source, &source, cancelled, &mut dirs, &mut files) {
+        if err.code == StorageErrorCode::Cancelled {
+            on_progress(CardCopyProgress {
+                request_id: request_id.to_owned(),
+                current_file: String::new(),
+                completed_files: 0,
+                total_files: 0,
+                copied_bytes: 0,
+                total_bytes: 0,
+                skipped_files: 0,
+                done: true,
+                cancelled: true,
+            });
+            return Ok(CopyDirectoryResult {
+                files: 0,
+                bytes: 0,
+                skipped: 0,
+                renamed: 0,
+                overwritten: 0,
+                total_files: 0,
+                total_bytes: 0,
+                cancelled: true,
+            });
+        }
+        return Err(err);
+    }
 
     let total_files = files.len() as u64;
     let total_bytes: u64 = files.iter().map(|f| f.size).sum();
@@ -726,7 +763,9 @@ fn copy_directory_safe(
     };
 
     let mut buffer = vec![0u8; COPY_BUFFER_SIZE];
-    let mut last_emit = Instant::now() - PROGRESS_EMIT_INTERVAL;
+    let mut last_emit = Instant::now()
+        .checked_sub(PROGRESS_EMIT_INTERVAL)
+        .unwrap_or_else(Instant::now);
     let mut completed_files = 0u64;
     let mut processed_bytes = 0u64;
 
@@ -757,10 +796,7 @@ fn copy_directory_safe(
                 done: true,
                 cancelled: true,
             });
-            return Err(StorageError::new(
-                StorageErrorCode::Cancelled,
-                "拷卡已取消，已拷贝的完整文件已保留",
-            ));
+            return Ok(result);
         }
 
         let base_target = destination.join(&planned.relative_path);
@@ -848,6 +884,8 @@ fn copy_directory_safe(
             if cancelled.load(Ordering::Relaxed) {
                 drop(writer);
                 drop(tmp_guard);
+                processed_bytes = processed_bytes.saturating_sub(written);
+                result.cancelled = true;
                 on_progress(CardCopyProgress {
                     request_id: request_id.to_owned(),
                     current_file: rel_display,
@@ -859,10 +897,7 @@ fn copy_directory_safe(
                     done: true,
                     cancelled: true,
                 });
-                return Err(StorageError::new(
-                    StorageErrorCode::Cancelled,
-                    "拷卡已取消，已拷贝的完整文件已保留",
-                ));
+                return Ok(result);
             }
             let count = reader.read(&mut buffer).map_err(|e| {
                 StorageError::new(StorageErrorCode::Io, format!("读取源文件失败 {rel_display}：{e}"))
@@ -905,6 +940,10 @@ fn copy_directory_safe(
                 StorageErrorCode::Io,
                 format!("文件大小校验失败，未提交目标文件：{rel_display}"),
             ));
+        }
+
+        if was_overwritten {
+            clear_readonly_if_needed(&final_target);
         }
 
         fs::rename(&tmp_path, &final_target).map_err(|e| {
@@ -1127,16 +1166,123 @@ mod tests {
 
         let dst = root.path().join("dst");
         cancelled.store(true, Ordering::Relaxed);
-        let err = copy_directory_safe(
+        let progress_log = Arc::new(StdMutex::new(Vec::<CardCopyProgress>::new()));
+        let log_clone = progress_log.clone();
+        let res = copy_directory_safe(
             &src,
             &dst,
             CardCopyConflictPolicy::SkipIdentical,
             "req-cancel",
             &cancelled,
+            &move |p| log_clone.lock().unwrap().push(p),
+        )
+        .unwrap();
+        assert!(res.cancelled);
+        assert_eq!(res.files, 0);
+        assert!(!dst.join("a.jpg").exists());
+        let last = progress_log.lock().unwrap().last().cloned().unwrap();
+        assert!(last.done && last.cancelled);
+    }
+
+    #[test]
+    fn safe_card_copy_mid_copy_cancellation_returns_ok_summary_and_cleans_tmp() {
+        let root = tempfile::tempdir().unwrap();
+        let src = root.path().join("card");
+        let dst = root.path().join("dst");
+        fs::create_dir_all(&src).unwrap();
+        // Make the first file larger than COPY_BUFFER_SIZE so progress fires
+        // mid-file while the `.filo-tmp` file is open and partially written.
+        let large_payload = vec![0xABu8; COPY_BUFFER_SIZE * 2 + 123];
+        fs::write(src.join("01.jpg"), &large_payload).unwrap();
+        fs::write(src.join("02.jpg"), b"second-photo").unwrap();
+
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let cancel_trigger = cancelled.clone();
+        let saw_partial_tmp = Arc::new(AtomicBool::new(false));
+        let saw_tmp_clone = saw_partial_tmp.clone();
+        let dst_check = dst.clone();
+        let progress_log = Arc::new(StdMutex::new(Vec::<CardCopyProgress>::new()));
+        let log_clone = progress_log.clone();
+
+        let res = copy_directory_safe(
+            &src,
+            &dst,
+            CardCopyConflictPolicy::SkipIdentical,
+            "req-mid-cancel",
+            &cancelled,
+            &move |p| {
+                if p.copied_bytes > 0 && p.completed_files == 0 && !p.done {
+                    let has_tmp = fs::read_dir(&dst_check)
+                        .ok()
+                        .into_iter()
+                        .flatten()
+                        .flatten()
+                        .any(|e| e.file_name().to_string_lossy().ends_with(".filo-tmp"));
+                    if has_tmp {
+                        saw_tmp_clone.store(true, Ordering::Relaxed);
+                    }
+                    cancel_trigger.store(true, Ordering::Relaxed);
+                }
+                log_clone.lock().unwrap().push(p);
+            },
+        )
+        .unwrap();
+
+        assert!(
+            saw_partial_tmp.load(Ordering::Relaxed),
+            "test must exercise cancellation while .filo-tmp is actively being written"
+        );
+        assert!(res.cancelled);
+        assert_eq!(res.files, 0);
+        assert_eq!(res.bytes, 0);
+        assert_eq!(res.total_files, 2);
+        assert!(!dst.join("01.jpg").exists());
+        assert!(!dst.join("02.jpg").exists());
+        let leftover_tmp = fs::read_dir(&dst)
+            .unwrap()
+            .flatten()
+            .any(|e| e.file_name().to_string_lossy().ends_with(".filo-tmp"));
+        assert!(!leftover_tmp, "cancelled copy must clean up .filo-tmp files");
+        let last = progress_log.lock().unwrap().last().cloned().unwrap();
+        assert!(last.done && last.cancelled);
+        assert_eq!(last.copied_bytes, 0);
+    }
+
+    #[test]
+    fn safe_card_copy_overwrites_readonly_destination_file() {
+        let root = tempfile::tempdir().unwrap();
+        let src = root.path().join("card");
+        let dst = root.path().join("dst");
+        fs::create_dir_all(&src).unwrap();
+        fs::create_dir_all(&dst).unwrap();
+        fs::write(src.join("protected.jpg"), b"new-content").unwrap();
+        let target = dst.join("protected.jpg");
+        fs::write(&target, b"old-readonly-content").unwrap();
+
+        let mut perms = fs::metadata(&target).unwrap().permissions();
+        perms.set_readonly(true);
+        fs::set_permissions(&target, perms).unwrap();
+        assert!(fs::metadata(&target).unwrap().permissions().readonly());
+
+        let cancelled = AtomicBool::new(false);
+        let res = copy_directory_safe(
+            &src,
+            &dst,
+            CardCopyConflictPolicy::Overwrite,
+            "req-ro-overwrite",
+            &cancelled,
             &|_| {},
         )
-        .unwrap_err();
-        assert_eq!(err.code, StorageErrorCode::Cancelled);
-        assert!(!dst.join("a.jpg").exists());
+        .unwrap();
+
+        assert!(!res.cancelled);
+        assert_eq!(res.files, 1);
+        assert_eq!(res.overwritten, 1);
+        assert_eq!(fs::read(&target).unwrap(), b"new-content");
+        let leftover_tmp = fs::read_dir(&dst)
+            .unwrap()
+            .flatten()
+            .any(|e| e.file_name().to_string_lossy().ends_with(".filo-tmp"));
+        assert!(!leftover_tmp);
     }
 }

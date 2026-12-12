@@ -1467,3 +1467,42 @@ async fn original_upright_jpeg_preview_skips_reencoding_and_isolates_directory_s
     assert_eq!(undone.rating, 0);
     assert_eq!(undone.flag, PhotoFlag::None);
 }
+
+#[tokio::test]
+async fn load_photos_fresh_never_rolls_back_newer_cached_revision() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = Repository::open(&dir.path().join("db.sqlite"))
+        .await
+        .unwrap();
+    let service = StorageService::new(repo);
+    let review = service.photo_review_workspace();
+
+    for target in [&service, &review] {
+        let (db_rev, mut newer_catalog) = target.load_photos_fresh().await.unwrap();
+        let archive_id = Uuid::new_v4();
+        newer_catalog.archives.push(PhotoArchive {
+            id: archive_id,
+            jpg: StorageLocator {
+                volume_id: Uuid::new_v4(),
+                logical_path: "jpg".into(),
+                version_id: None,
+            },
+            raw: StorageLocator {
+                volume_id: Uuid::new_v4(),
+                logical_path: "raw".into(),
+                version_id: None,
+            },
+        });
+        *target.photo_catalog_cache.write().await = Some((db_rev + 1, newer_catalog.clone()));
+
+        // A stale fresh load reading `db_rev` from SQLite must not overwrite `db_rev + 1`.
+        let (loaded_rev, _) = target.load_photos_fresh().await.unwrap();
+        assert_eq!(loaded_rev, db_rev);
+
+        let guard = target.photo_catalog_cache.read().await;
+        let (cached_rev, cached_catalog) = guard.as_ref().expect("cache must remain populated");
+        assert_eq!(*cached_rev, db_rev + 1);
+        assert_eq!(cached_catalog.archives.len(), 1);
+        assert_eq!(cached_catalog.archives[0].id, archive_id);
+    }
+}

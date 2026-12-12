@@ -7,7 +7,24 @@ use uuid::Uuid;
 mod checksum;
 mod io;
 mod listing;
-use io::{publish, reader};
+use io::{publish, publish_multipart, reader};
+
+// Alibaba OSS caps single-part CopyObject at 1 GiB (AWS S3 allows 5 GiB).
+// Using 1 GiB keeps server-side renames and commits working across OSS and S3.
+pub(super) const SINGLE_PART_COPY_LIMIT: u64 = 1024 * 1024 * 1024;
+
+fn use_single_part_copy(size: u64) -> bool {
+    size <= SINGLE_PART_COPY_LIMIT
+}
+
+fn is_entity_too_large<E: aws_sdk_s3::error::ProvideErrorMetadata>(
+    err: &aws_sdk_s3::error::SdkError<E>,
+) -> bool {
+    matches!(
+        err.as_service_error().and_then(|e| e.code()),
+        Some("EntityTooLarge")
+    )
+}
 
 #[cfg(test)]
 mod tests;
@@ -375,7 +392,7 @@ impl StorageBackend for OpenDalS3Backend {
         let from_key = self.full_key(&from);
         let to_key = self.full_key(&to);
 
-        let copy_etag = if size <= 5 * 1024 * 1024 * 1024 {
+        let (copy_etag, used_single_part_copy) = if use_single_part_copy(size) {
             let mut request = self
                 .s3_client
                 .copy_object()
@@ -385,14 +402,23 @@ impl StorageBackend for OpenDalS3Backend {
             if let Some(etag) = before.etag.as_deref() {
                 request = request.copy_source_if_match(etag);
             }
-            let output = request.send().await.map_err(crate::s3_admin::failure)?;
-            output
-                .copy_object_result()
-                .and_then(|result| result.e_tag())
-                .map(normalize_etag)
+            match request.send().await {
+                Ok(output) => (
+                    output
+                        .copy_object_result()
+                        .and_then(|result| result.e_tag())
+                        .map(normalize_etag),
+                    true,
+                ),
+                Err(err) if is_entity_too_large(&err) => {
+                    publish_multipart(&self.operator, &from, &to, &self.limits).await?;
+                    (None, false)
+                }
+                Err(err) => return Err(crate::s3_admin::failure(err)),
+            }
         } else {
             publish(&self.operator, &from, &to, size, &self.limits).await?;
-            None
+            (None, false)
         };
 
         // Verify the copied object via HEAD metadata (content length + ETag)
@@ -425,9 +451,7 @@ impl StorageBackend for OpenDalS3Backend {
         };
         let etag_matches = match (&before_etag, &head_etag) {
             (Some(src), Some(dst))
-                if !kms_encrypted
-                    && size <= 5 * 1024 * 1024 * 1024
-                    && is_single_part_md5_etag(src) =>
+                if !kms_encrypted && used_single_part_copy && is_single_part_md5_etag(src) =>
             {
                 src == dst
             }

@@ -13,13 +13,36 @@ async fn open(dir: &tempfile::TempDir) -> PreviewCache {
     .unwrap()
 }
 
+fn entry_path(cache: &PreviewCache, key: &str) -> PathBuf {
+    let guard = cache.state.lock().unwrap();
+    let entry = guard.entries.get(key).expect("entry must exist in cache");
+    guard.entry_path(key, entry.seq)
+}
+
+fn find_cache_file(dir: &tempfile::TempDir, key: &str) -> PathBuf {
+    let root = dir.path().join("application-cache/previews");
+    fs::read_dir(&root)
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.path())
+        .find(|path| {
+            path.file_name()
+                .and_then(|n| n.to_str())
+                .and_then(parse_cache_filename)
+                .is_some_and(|(parsed_key, _)| parsed_key == key)
+        })
+        .expect("cache file must exist on disk")
+}
+
 fn age(cache: &PreviewCache, name: &str, seconds: u64) {
-    let mut cache = cache.0.lock().unwrap();
+    let mut cache = cache.state.lock().unwrap();
     let key = id(name);
     let time = SystemTime::now() - Duration::from_secs(seconds);
+    let seq = cache.entries.get(&key).unwrap().seq;
+    let path = cache.entry_path(&key, seq);
     fs::File::options()
         .write(true)
-        .open(cache.root.join(format!("{key}.cache")))
+        .open(path)
         .unwrap()
         .set_modified(time)
         .unwrap();
@@ -133,13 +156,12 @@ async fn corrupt_missing_and_oversized_cache_entries_do_not_break_previews() {
     cache.put(id("huge"), "too large for the budget").await;
     assert_eq!(cache.info().await.unwrap().used_bytes, 0);
     cache.put(id("bad"), "data").await;
-    let path = dir
-        .path()
-        .join(format!("application-cache/previews/{}.cache", id("bad")));
+    let path = entry_path(&cache, &id("bad"));
     fs::write(&path, b"invalid").unwrap();
     assert!(cache.get::<String>(&id("bad")).await.is_none());
     assert!(!path.exists());
     cache.put(id("bad"), "data").await;
+    let path = entry_path(&cache, &id("bad"));
     fs::remove_file(path).unwrap();
     assert!(cache.get::<String>(&id("bad")).await.is_none());
     assert_eq!(cache.info().await.unwrap().used_bytes, 0);
@@ -274,10 +296,7 @@ async fn ordinary_and_photo_previews_share_disk_cache_and_revalidate_sources() {
             ("photo.NEF", "photo:false:false"),
         ] {
             let source = backend.stat(&locator(name)).await.unwrap();
-            let path = dir.path().join(format!(
-                "application-cache/previews/{}.cache",
-                key(&source, variant).unwrap()
-            ));
+            let path = find_cache_file(&dir, &key(&source, variant).unwrap());
             files.push((path.clone(), fs::metadata(path).unwrap().ino()));
         }
         files
@@ -366,10 +385,10 @@ async fn space_image_previews_are_written_to_disk_and_reused_after_restart() {
             .preview_entry(locator.clone(), thumbnail)
             .await
             .unwrap();
-        let path = dir.path().join(format!(
-            "application-cache/previews/{}.cache",
-            key(&source, &format!("entry:image-v2:{thumbnail}")).unwrap()
-        ));
+        let path = find_cache_file(
+            &dir,
+            &key(&source, &format!("entry:image-v2:{thumbnail}")).unwrap(),
+        );
         let saved: Preview = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
         assert_eq!(saved.mime, "image/jpeg");
         assert_eq!(
@@ -495,4 +514,85 @@ async fn concurrent_gets_and_puts_preserve_integrity_without_deadlock() {
     }
     let info = cache.info().await.unwrap();
     assert!(info.used_bytes > 0 && info.used_bytes <= 64 * 1024);
+}
+
+#[tokio::test]
+async fn delayed_unlink_cannot_delete_newer_overwrite_of_same_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let cache = open(&dir).await;
+    let key = id("hot-key");
+
+    // First write gets seq=1.
+    cache.put(key.clone(), "v1").await;
+    let first_path = entry_path(&cache, &key);
+    assert!(first_path.exists());
+
+    // Simulate a lock-free delayed unlink queued by clear()/plan_prune() before
+    // a newer put() writes the same key.
+    let delayed_victims = {
+        let mut guard = cache.state.lock().unwrap();
+        let root = guard.root.clone();
+        let victims: Vec<PathBuf> = guard
+            .entries
+            .drain()
+            .map(|(k, e)| entry_path_for(&root, &k, e.seq))
+            .collect();
+        guard.used_bytes = 0;
+        guard.generation += 1;
+        victims
+    };
+    assert_eq!(delayed_victims, vec![first_path.clone()]);
+
+    // Newer write lands with seq=2 BEFORE the delayed unlink runs.
+    cache.put(key.clone(), "v2").await;
+    let second_path = entry_path(&cache, &key);
+    assert_ne!(
+        first_path, second_path,
+        "each write must use a distinct monotonic sequence filename"
+    );
+
+    // Delayed unlink now executes outside the lock.
+    remove_files_best_effort(delayed_victims);
+
+    // Newer entry must remain intact on disk and in memory.
+    assert!(!first_path.exists());
+    assert!(second_path.exists());
+    assert_eq!(cache.get::<String>(&key).await.as_deref(), Some("v2"));
+
+    // Verify reopening preserves seq monotonicity and reads v2.
+    drop(cache);
+    let reopened = open(&dir).await;
+    assert_eq!(reopened.get::<String>(&key).await.as_deref(), Some("v2"));
+    reopened.put(key.clone(), "v3").await;
+    let third_path = entry_path(&reopened, &key);
+    assert_ne!(third_path, second_path);
+    assert!(!second_path.exists());
+    assert_eq!(reopened.get::<String>(&key).await.as_deref(), Some("v3"));
+}
+
+#[tokio::test]
+async fn concurrent_configure_keeps_disk_and_memory_in_sync() {
+    let dir = tempfile::tempdir().unwrap();
+    let cache = open(&dir).await;
+    let mut handles = Vec::new();
+    for i in 1..=20u32 {
+        let cache = cache.clone();
+        handles.push(tokio::spawn(async move {
+            cache
+                .configure(PreviewCacheSettings {
+                    max_bytes: u64::from(i) * 1024 * 1024,
+                    max_age_days: i,
+                })
+                .await
+                .unwrap();
+        }));
+    }
+    for handle in handles {
+        handle.await.unwrap();
+    }
+    let in_memory = cache.info().await.unwrap().settings;
+    let on_disk: PreviewCacheSettings =
+        serde_json::from_slice(&fs::read(dir.path().join("config/preview-cache.json")).unwrap())
+            .unwrap();
+    assert_eq!(in_memory, on_disk);
 }

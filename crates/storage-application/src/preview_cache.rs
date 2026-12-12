@@ -50,9 +50,13 @@ pub struct PreviewCacheInfo {
 const PRUNE_INTERVAL: Duration = Duration::from_secs(300);
 
 #[derive(Clone)]
-pub struct PreviewCache(Arc<Mutex<Cache>>);
+pub struct PreviewCache {
+    state: Arc<Mutex<Cache>>,
+    config_lock: Arc<Mutex<()>>,
+}
 
 struct Entry {
+    seq: Option<u64>,
     size: u64,
     accessed: SystemTime,
 }
@@ -64,6 +68,7 @@ struct Cache {
     entries: HashMap<String, Entry>,
     used_bytes: u64,
     generation: u64,
+    next_seq: u64,
     last_prune: Option<SystemTime>,
 }
 
@@ -117,9 +122,33 @@ fn remove_files_best_effort(paths: Vec<PathBuf>) {
     }
 }
 
+fn is_valid_key(key: &str) -> bool {
+    key.len() == 64 && key.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+fn parse_cache_filename(name: &str) -> Option<(&str, Option<u64>)> {
+    let stem = name.strip_suffix(".cache")?;
+    if is_valid_key(stem) {
+        return Some((stem, None));
+    }
+    let (key, seq_str) = stem.split_once('.')?;
+    if !is_valid_key(key) || seq_str.is_empty() {
+        return None;
+    }
+    let seq = seq_str.parse::<u64>().ok()?;
+    Some((key, Some(seq)))
+}
+
+fn entry_path_for(root: &Path, key: &str, seq: Option<u64>) -> PathBuf {
+    match seq {
+        Some(seq) => root.join(format!("{key}.{seq}.cache")),
+        None => root.join(format!("{key}.cache")),
+    }
+}
+
 impl Cache {
-    fn entry_path(&self, key: &str) -> PathBuf {
-        self.root.join(format!("{key}.cache"))
+    fn entry_path(&self, key: &str, seq: Option<u64>) -> PathBuf {
+        entry_path_for(&self.root, key, seq)
     }
 
     fn is_expired(&self, entry: &Entry, now: SystemTime) -> bool {
@@ -130,7 +159,7 @@ impl Cache {
     fn remove_entry(&mut self, key: &str) -> Option<PathBuf> {
         let removed = self.entries.remove(key)?;
         self.used_bytes = self.used_bytes.saturating_sub(removed.size);
-        Some(self.entry_path(key))
+        Some(self.entry_path(key, removed.seq))
     }
 
     fn should_prune(&self, now: SystemTime) -> bool {
@@ -205,8 +234,11 @@ impl PreviewCache {
                 entries: HashMap::new(),
                 used_bytes: 0,
                 generation: 0,
+                next_seq: 1,
                 last_prune: None,
             };
+            let mut max_seq = 0u64;
+            let mut duplicate_victims = Vec::new();
             for entry in fs::read_dir(&cache.root).map_err(cache_error)? {
                 let entry = entry.map_err(cache_error)?;
                 let name = entry.file_name().to_string_lossy().into_owned();
@@ -214,30 +246,62 @@ impl PreviewCache {
                     let _ = fs::remove_file(entry.path());
                     continue;
                 }
-                let Some(key) = name.strip_suffix(".cache").filter(|key| {
-                    key.len() == 64 && key.bytes().all(|byte| byte.is_ascii_hexdigit())
-                }) else {
+                let Some((key, seq)) = parse_cache_filename(&name) else {
                     continue;
                 };
                 let metadata = entry.metadata().map_err(cache_error)?;
                 if !metadata.is_file() {
                     continue;
                 }
+                if let Some(s) = seq {
+                    max_seq = max_seq.max(s);
+                }
                 let size = metadata.len();
-                cache.used_bytes += size;
-                cache.entries.insert(
-                    key.into(),
-                    Entry {
-                        size,
-                        accessed: metadata.modified().map_err(cache_error)?,
-                    },
-                );
+                let accessed = metadata.modified().map_err(cache_error)?;
+                if let Some(existing) = cache.entries.get(key) {
+                    let new_rank = (seq.is_some(), seq.unwrap_or(0), accessed);
+                    let old_rank = (
+                        existing.seq.is_some(),
+                        existing.seq.unwrap_or(0),
+                        existing.accessed,
+                    );
+                    if new_rank > old_rank {
+                        let old_path = cache.entry_path(key, existing.seq);
+                        cache.used_bytes = cache.used_bytes.saturating_sub(existing.size) + size;
+                        cache.entries.insert(
+                            key.into(),
+                            Entry {
+                                seq,
+                                size,
+                                accessed,
+                            },
+                        );
+                        duplicate_victims.push(old_path);
+                    } else {
+                        duplicate_victims.push(entry.path());
+                    }
+                } else {
+                    cache.used_bytes += size;
+                    cache.entries.insert(
+                        key.into(),
+                        Entry {
+                            seq,
+                            size,
+                            accessed,
+                        },
+                    );
+                }
             }
+            cache.next_seq = max_seq.saturating_add(1);
+            remove_files_best_effort(duplicate_victims);
             let victims = cache.plan_prune(SystemTime::now(), settings.max_bytes, None);
             for path in victims {
                 remove_file_if_exists(&path).map_err(cache_error)?;
             }
-            Ok(Self(Arc::new(Mutex::new(cache))))
+            Ok(Self {
+                state: Arc::new(Mutex::new(cache)),
+                config_lock: Arc::new(Mutex::new(())),
+            })
         })
         .await
         .map_err(cache_error)?
@@ -248,8 +312,8 @@ impl PreviewCache {
         let key = key.to_owned();
         tokio::task::spawn_blocking(move || {
             let now = SystemTime::now();
-            let (path, prev_accessed, victims) = {
-                let mut guard = cache.0.lock().ok()?;
+            let (entry_seq, path, prev_accessed, victims) = {
+                let mut guard = cache.state.lock().ok()?;
                 let Some(entry) = guard.entries.get(&key) else {
                     return None;
                 };
@@ -261,8 +325,9 @@ impl PreviewCache {
                     }
                     return None;
                 }
+                let entry_seq = entry.seq;
                 let prev_accessed = entry.accessed;
-                let path = guard.entry_path(&key);
+                let path = guard.entry_path(&key, entry_seq);
                 if let Some(entry) = guard.entries.get_mut(&key) {
                     entry.accessed = now;
                 }
@@ -272,7 +337,7 @@ impl PreviewCache {
                 } else {
                     Vec::new()
                 };
-                (path, prev_accessed, victims)
+                (entry_seq, path, prev_accessed, victims)
             };
             remove_files_best_effort(victims);
 
@@ -280,8 +345,10 @@ impl PreviewCache {
                 .ok()
                 .and_then(|bytes| serde_json::from_slice::<T>(&bytes).ok());
             if value.is_none() {
-                if let Ok(mut guard) = cache.0.lock() {
-                    guard.remove_entry(&key);
+                if let Ok(mut guard) = cache.state.lock() {
+                    if guard.entries.get(&key).is_some_and(|e| e.seq == entry_seq) {
+                        guard.remove_entry(&key);
+                    }
                 }
                 let _ = remove_file_if_exists(&path);
                 return None;
@@ -306,44 +373,57 @@ impl PreviewCache {
         let _ = tokio::task::spawn_blocking(move || -> std::io::Result<()> {
             let bytes = serde_json::to_vec(&value)?;
             let size = bytes.len() as u64;
-            let (path, generation) = {
-                let guard = cache
-                    .0
+            let (seq, path, generation) = {
+                let mut guard = cache
+                    .state
                     .lock()
                     .map_err(|_| std::io::Error::other("cache lock"))?;
                 if size > guard.settings.max_bytes {
                     return Ok(());
                 }
-                (guard.entry_path(&key), guard.generation)
+                let seq = guard.next_seq;
+                guard.next_seq += 1;
+                (seq, guard.entry_path(&key, Some(seq)), guard.generation)
             };
             atomic_write(&path, &bytes)?;
             let now = SystemTime::now();
             let victims = {
                 let mut guard = cache
-                    .0
+                    .state
                     .lock()
                     .map_err(|_| std::io::Error::other("cache lock"))?;
-                if guard.generation != generation || size > guard.settings.max_bytes {
+                let superseded = guard
+                    .entries
+                    .get(&key)
+                    .is_some_and(|existing| existing.seq.is_some_and(|s| s > seq));
+                if guard.generation != generation
+                    || size > guard.settings.max_bytes
+                    || superseded
+                {
                     drop(guard);
                     let _ = remove_file_if_exists(&path);
                     return Ok(());
                 }
+                let mut victims = Vec::new();
                 if let Some(old) = guard.entries.insert(
                     key.clone(),
                     Entry {
+                        seq: Some(seq),
                         size,
                         accessed: now,
                     },
                 ) {
                     guard.used_bytes = guard.used_bytes.saturating_sub(old.size);
+                    if old.seq != Some(seq) {
+                        victims.push(guard.entry_path(&key, old.seq));
+                    }
                 }
                 guard.used_bytes += size;
                 if guard.should_prune(now) {
                     let limit = guard.settings.max_bytes;
-                    guard.plan_prune(now, limit, Some(&key))
-                } else {
-                    Vec::new()
+                    victims.extend(guard.plan_prune(now, limit, Some(&key)));
                 }
+                victims
             };
             remove_files_best_effort(victims);
             Ok(())
@@ -355,7 +435,7 @@ impl PreviewCache {
         let cache = self.clone();
         tokio::task::spawn_blocking(move || {
             let (victims, info) = {
-                let mut guard = cache.0.lock().map_err(cache_error)?;
+                let mut guard = cache.state.lock().map_err(cache_error)?;
                 let limit = guard.settings.max_bytes;
                 let victims = guard.plan_prune(SystemTime::now(), limit, None);
                 (victims, guard.info())
@@ -376,14 +456,15 @@ impl PreviewCache {
         settings.validate()?;
         let cache = self.clone();
         tokio::task::spawn_blocking(move || {
+            let _config_guard = cache.config_lock.lock().map_err(cache_error)?;
             let serialized = serde_json::to_vec(&settings).map_err(cache_error)?;
             let config_path = {
-                let guard = cache.0.lock().map_err(cache_error)?;
+                let guard = cache.state.lock().map_err(cache_error)?;
                 guard.config.clone()
             };
             atomic_write(&config_path, &serialized).map_err(cache_error)?;
             let (victims, info) = {
-                let mut guard = cache.0.lock().map_err(cache_error)?;
+                let mut guard = cache.state.lock().map_err(cache_error)?;
                 guard.settings = settings;
                 guard.generation += 1;
                 let victims = guard.plan_prune(SystemTime::now(), settings.max_bytes, None);
@@ -402,12 +483,12 @@ impl PreviewCache {
         let cache = self.clone();
         tokio::task::spawn_blocking(move || {
             let (victims, info) = {
-                let mut guard = cache.0.lock().map_err(cache_error)?;
+                let mut guard = cache.state.lock().map_err(cache_error)?;
                 let root = guard.root.clone();
                 let victims: Vec<PathBuf> = guard
                     .entries
                     .drain()
-                    .map(|(key, _)| root.join(format!("{key}.cache")))
+                    .map(|(key, entry)| entry_path_for(&root, &key, entry.seq))
                     .collect();
                 guard.used_bytes = 0;
                 guard.generation += 1;

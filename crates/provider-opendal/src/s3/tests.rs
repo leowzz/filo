@@ -193,6 +193,8 @@ struct TestS3 {
     endpoint: String,
     reads: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
     copy_if_matches: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    upload_part_copies: std::sync::Arc<std::sync::Mutex<Vec<usize>>>,
+    reject_single_part_copy: std::sync::Arc<std::sync::atomic::AtomicBool>,
     stopped: std::sync::Arc<std::sync::atomic::AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
@@ -208,6 +210,10 @@ impl TestS3 {
         let requests = reads.clone();
         let copy_if_matches = Arc::new(Mutex::new(Vec::new()));
         let recorded_if_matches = copy_if_matches.clone();
+        let upload_part_copies = Arc::new(Mutex::new(Vec::new()));
+        let recorded_part_copies = upload_part_copies.clone();
+        let reject_single_part_copy = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let reject_single = reject_single_part_copy.clone();
         let stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let stop = stopped.clone();
         let thread = std::thread::spawn(move || {
@@ -278,13 +284,37 @@ impl TestS3 {
                         format!("<CompleteMultipartUploadResult><ETag>\"{etag}\"</ETag></CompleteMultipartUploadResult>").into_bytes()
                     }
                     "PUT" if params.contains_key("partNumber") => {
-                        let etag = format!("{:x}", Md5::digest(&body));
-                        upload_parts.insert(params["partNumber"].parse().unwrap(), body);
-                        response_etag = Some(etag);
-                        Vec::new()
+                        let part_num: usize = params["partNumber"].parse().unwrap();
+                        if let Some(source) = headers.get("x-amz-copy-source") {
+                            let source = format!("/{}", source.trim_start_matches('/'));
+                            let src_bytes = &objects[&source];
+                            let slice = if let Some(range) = headers.get("x-amz-copy-source-range") {
+                                let bounds = range.strip_prefix("bytes=").unwrap();
+                                let (start, end) = bounds.split_once('-').unwrap();
+                                let start: usize = start.parse().unwrap();
+                                let end: usize = end.parse().unwrap();
+                                src_bytes[start..=end].to_vec()
+                            } else {
+                                src_bytes.clone()
+                            };
+                            let etag = format!("{:x}", Md5::digest(&slice));
+                            upload_parts.insert(part_num, slice);
+                            recorded_part_copies.lock().unwrap().push(part_num);
+                            response_etag = Some(etag.clone());
+                            format!("<CopyPartResult><ETag>\"{etag}\"</ETag></CopyPartResult>").into_bytes()
+                        } else {
+                            let etag = format!("{:x}", Md5::digest(&body));
+                            upload_parts.insert(part_num, body);
+                            response_etag = Some(etag);
+                            Vec::new()
+                        }
                     }
                     "PUT" => {
                         if let Some(source) = headers.get("x-amz-copy-source") {
+                            if reject_single.load(Ordering::Relaxed) {
+                                status = "400 Bad Request";
+                                b"<Error><Code>EntityTooLarge</Code><Message>Your proposed copy exceeds the maximum allowed size</Message></Error>".to_vec()
+                            } else {
                             let source = format!("/{}", source.trim_start_matches('/'));
                             if let Some(if_match) = headers.get("x-amz-copy-source-if-match") {
                                 recorded_if_matches.lock().unwrap().push(if_match.clone());
@@ -312,6 +342,7 @@ impl TestS3 {
                                 etags.insert(path.into(), etag.clone());
                                 objects.insert(path.into(), bytes);
                                 format!("<CopyObjectResult><ETag>\"{etag}\"</ETag><LastModified>2026-09-16T00:00:00Z</LastModified></CopyObjectResult>").into_bytes()
+                            }
                             }
                         } else {
                             if corrupt_upload
@@ -358,6 +389,8 @@ impl TestS3 {
             endpoint,
             reads,
             copy_if_matches,
+            upload_part_copies,
+            reject_single_part_copy,
             stopped,
             thread: Some(thread),
         }
@@ -570,6 +603,10 @@ async fn s3_rename_handles_multipart_source_etag_without_download() {
     }
     writer.commit().await.unwrap();
 
+    // Simulate Alibaba OSS rejecting single-part CopyObject with EntityTooLarge.
+    server
+        .reject_single_part_copy
+        .store(true, std::sync::atomic::Ordering::Relaxed);
     backend.rename(&source, &target).await.unwrap();
     assert!(
         server.reads.lock().unwrap().is_empty(),
@@ -578,4 +615,80 @@ async fn s3_rename_handles_multipart_source_etag_without_download() {
     assert!(!backend.operator.exists("multi.bin").await.unwrap());
     let renamed = backend.stat(&target).await.unwrap();
     assert_eq!(renamed.size, Some(payload.len() as u64));
+}
+
+#[test]
+fn single_part_copy_threshold_respects_oss_1gib_limit() {
+    assert_eq!(SINGLE_PART_COPY_LIMIT, 1024 * 1024 * 1024);
+    assert!(use_single_part_copy(SINGLE_PART_COPY_LIMIT));
+    assert!(!use_single_part_copy(SINGLE_PART_COPY_LIMIT + 1));
+}
+
+#[tokio::test]
+async fn s3_rename_falls_back_to_multipart_copy_on_entity_too_large() {
+    let server = TestS3::new(false, false);
+    let volume = StorageVolume {
+        id: Uuid::new_v4(),
+        connection_id: Uuid::new_v4(),
+        name: "oss-fixture".into(),
+        root: VolumeRoot::S3 {
+            bucket: "bucket".into(),
+            prefix: String::new(),
+        },
+        read_only: false,
+    };
+    let backend = OpenDalS3Backend::new(
+        &volume,
+        &S3ConnectionConfig {
+            provider: Some(S3Provider::Oss),
+            endpoint: Some(server.endpoint.clone()),
+            region: "cn-hangzhou".into(),
+            force_path_style: true,
+        },
+        &S3Credentials {
+            access_key_id: "test".into(),
+            secret_access_key: "test".into(),
+            session_token: None,
+        },
+    )
+    .unwrap();
+    let source = StorageLocator {
+        volume_id: volume.id,
+        logical_path: "large.bin".into(),
+        version_id: None,
+    };
+    let target = StorageLocator {
+        volume_id: volume.id,
+        logical_path: "large-renamed.bin".into(),
+        version_id: None,
+    };
+    // Upload > PART_SIZE (8 MiB) so multipart UploadPartCopy splits across multiple parts.
+    let mut writer = backend.stage_write(&source).await.unwrap();
+    let payload = vec![0x5Au8; 9 * 1024 * 1024 + 19];
+    for chunk in payload.chunks(256 * 1024) {
+        writer.write(chunk).await.unwrap();
+    }
+    writer.commit().await.unwrap();
+
+    // Simulate Alibaba OSS rejecting single-part CopyObject with EntityTooLarge.
+    server
+        .reject_single_part_copy
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    backend.rename(&source, &target).await.unwrap();
+    assert!(
+        server.reads.lock().unwrap().is_empty(),
+        "multipart fallback must stay server-side without GETting object bytes"
+    );
+    assert_eq!(
+        server.upload_part_copies.lock().unwrap().len(),
+        2,
+        "fallback must copy via UploadPartCopy in 8 MiB parts"
+    );
+    assert!(!backend.operator.exists("large.bin").await.unwrap());
+    let renamed = backend.stat(&target).await.unwrap();
+    assert_eq!(renamed.size, Some(payload.len() as u64));
+    assert_eq!(
+        backend.operator.read("large-renamed.bin").await.unwrap().to_vec(),
+        payload
+    );
 }

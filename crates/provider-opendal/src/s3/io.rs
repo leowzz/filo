@@ -137,6 +137,22 @@ pub(super) async fn publish(
     publish_conditionally(operator, from, to, size, None).await
 }
 
+/// Force server-side multipart UploadPartCopy (used as fallback on EntityTooLarge).
+pub(super) async fn publish_multipart(
+    operator: &Operator,
+    from: &str,
+    to: &str,
+    _limits: &TransferLimits,
+) -> StorageResult<()> {
+    operator
+        .copy_with(from, to)
+        .if_not_exists(true)
+        .chunk(PART_SIZE)
+        .await
+        .map(|_| ())
+        .map_err(error)
+}
+
 async fn publish_conditionally(
     operator: &Operator,
     from: &str,
@@ -150,7 +166,7 @@ async fn publish_conditionally(
     } else {
         copy.if_not_exists(true)
     };
-    if size > 5 * 1024 * 1024 * 1024 {
+    if size > super::SINGLE_PART_COPY_LIMIT {
         copy = copy.chunk(PART_SIZE);
     }
     copy.await.map(|_| ()).map_err(error)
