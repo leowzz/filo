@@ -6,7 +6,7 @@ import { createSafeStorage } from "./storage";
 
 export const SIDEBAR_WIDTH_MIN = 188;
 export const SIDEBAR_WIDTH_MAX = 300;
-export const SIDEBAR_WIDTH_DEFAULT = 220;
+export const SIDEBAR_WIDTH_DEFAULT = 236;
 
 export const INSPECTOR_WIDTH_MIN = 240;
 export const INSPECTOR_WIDTH_MAX = 380;

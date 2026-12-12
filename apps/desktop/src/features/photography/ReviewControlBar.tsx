@@ -37,6 +37,55 @@ export interface ReviewControlBarProps {
   onChangeRatingDelay: (delay: number) => void;
 }
 
+function DarkroomToggle({
+  label,
+  checked,
+  onChange,
+}: {
+  label: string;
+  checked: boolean;
+  onChange: (checked: boolean) => void;
+}) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      onClick={() => onChange(!checked)}
+      className="group inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[var(--radius-sm)] px-1 text-[11.5px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#639fdf]/50"
+    >
+      <span
+        aria-hidden="true"
+        className={cn(
+          "relative inline-flex h-[15px] w-[26px] shrink-0 items-center rounded-full border transition-colors duration-[var(--duration-fast)] ease-[var(--ease-standard)]",
+          checked
+            ? "border-[#639fdf]/60 bg-[#639fdf]"
+            : "border-white/15 bg-[var(--studio-canvas)] group-hover:border-white/25 group-hover:bg-white/10",
+        )}
+      >
+        <span
+          className={cn(
+            "pointer-events-none block h-[11px] w-[11px] rounded-full transition-transform duration-[var(--duration-fast)] ease-[var(--ease-standard)]",
+            checked
+              ? "translate-x-[12px] bg-white shadow-xs"
+              : "translate-x-[1px] bg-[var(--studio-text-muted)] group-hover:bg-[var(--studio-text)]",
+          )}
+        />
+      </span>
+      <span
+        className={cn(
+          "transition-colors",
+          checked
+            ? "text-[var(--studio-text)]"
+            : "text-[var(--studio-text-muted)] group-hover:text-[var(--studio-text)]",
+        )}
+      >
+        {label}
+      </span>
+    </button>
+  );
+}
+
 export function ReviewControlBar({
   photo,
   mode,
@@ -282,15 +331,11 @@ export function ReviewControlBar({
         ) : null}
 
         {mode === "manual" ? (
-          <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11.5px] text-[var(--studio-text-muted)] hover:text-[var(--studio-text)]">
-            <input
-              type="checkbox"
-              checked={autoAdvance}
-              onChange={(event) => onChangeAutoAdvance(event.target.checked)}
-              className="h-3.5 w-3.5 cursor-pointer accent-[#639fdf]"
-            />
-            <span>自动前进</span>
-          </label>
+          <DarkroomToggle
+            label="自动前进"
+            checked={autoAdvance}
+            onChange={onChangeAutoAdvance}
+          />
         ) : mode === "rating" ? (
           <select
             aria-label="星级等待时间"
@@ -306,15 +351,11 @@ export function ReviewControlBar({
           </select>
         ) : null}
 
-        <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11.5px] text-[var(--studio-text-muted)] hover:text-[var(--studio-text)]">
-          <input
-            type="checkbox"
-            checked={rawOnly}
-            onChange={(event) => onChangeRawOnly(event.target.checked)}
-            className="h-3.5 w-3.5 cursor-pointer accent-[#639fdf]"
-          />
-          <span>仅 RAW</span>
-        </label>
+        <DarkroomToggle
+          label="仅 RAW"
+          checked={rawOnly}
+          onChange={onChangeRawOnly}
+        />
       </div>
     </div>
   );

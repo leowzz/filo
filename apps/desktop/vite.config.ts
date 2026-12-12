@@ -14,7 +14,12 @@ export default defineConfig({
     },
   },
   optimizeDeps: {
-    include: ["highlight.js"],
+    include: [
+      "highlight.js",
+      "highlight.js/lib/common",
+      "highlight.js/lib/languages/dockerfile",
+      "highlight.js/lib/languages/powershell",
+    ],
   },
   server: { port: 1420, strictPort: true },
   clearScreen: false,
