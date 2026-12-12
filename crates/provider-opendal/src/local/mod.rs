@@ -84,34 +84,38 @@ impl OpenDalLocalBackend {
                 "请选择传输的文件或文件夹",
             ));
         }
-        let path = self.checked_path(&logical, directory).await?;
-        match self.stat(locator).await {
-            Ok(entry)
+        let (path, metadata) = self.checked_path_with_metadata(&logical, directory).await?;
+        match metadata {
+            Some(metadata) => {
+                let entry = self.entry_from_metadata(&logical, &path, metadata)?;
                 if matches!(
                     entry.kind,
                     StorageEntryKind::File | StorageEntryKind::Directory
-                ) =>
-            {
-                Ok((path, directory, false))
+                ) {
+                    Ok((path, directory, false))
+                } else {
+                    Err(StorageError::new(
+                        StorageErrorCode::Unsupported,
+                        "无法打开此类型的文件",
+                    ))
+                }
             }
-            Err(error) if directory && error.code == StorageErrorCode::NotFound => {
+            None => {
                 let parent = path.parent().ok_or_else(|| {
                     StorageError::new(StorageErrorCode::InvalidPath, "无法打开所在目录")
                 })?;
                 Ok((parent.to_path_buf(), false, true))
             }
-            Err(error) => Err(error),
-            Ok(_) => Err(StorageError::new(
-                StorageErrorCode::Unsupported,
-                "无法打开此类型的文件",
-            )),
         }
     }
 
     async fn open_path(&self, locator: &StorageLocator) -> StorageResult<PathBuf> {
         let logical = self.check_locator(locator)?;
-        let path = self.checked_path(&logical, false).await?;
-        if self.stat(locator).await?.kind != StorageEntryKind::File {
+        let (path, metadata) = self.checked_path_with_metadata(&logical, false).await?;
+        let metadata = metadata.ok_or_else(|| {
+            StorageError::new(StorageErrorCode::NotFound, "目录或文件已不存在，请刷新")
+        })?;
+        if self.entry_from_metadata(&logical, &path, metadata)?.kind != StorageEntryKind::File {
             return Err(StorageError::new(
                 StorageErrorCode::Unsupported,
                 "请选择普通文件，文件夹请在 Filo 中打开",
@@ -127,8 +131,11 @@ impl OpenDalLocalBackend {
     ) -> StorageResult<()> {
         let logical = self.check_locator(locator)?;
         self.writable(&logical)?;
-        let path = self.checked_path(&logical, false).await?;
-        let kind = self.stat(locator).await?.kind;
+        let (path, metadata) = self.checked_path_with_metadata(&logical, false).await?;
+        let metadata = metadata.ok_or_else(|| {
+            StorageError::new(StorageErrorCode::NotFound, "目录或文件已不存在，请刷新")
+        })?;
+        let kind = self.entry_from_metadata(&logical, &path, metadata)?.kind;
         if !matches!(kind, StorageEntryKind::File | StorageEntryKind::Directory) {
             return Err(StorageError::new(
                 StorageErrorCode::Unsupported,
@@ -317,8 +324,11 @@ impl StorageBackend for OpenDalLocalBackend {
 
     async fn open_read(&self, locator: &StorageLocator) -> StorageResult<StorageReader> {
         let logical = self.check_locator(locator)?;
-        let path = self.checked_path(&logical, false).await?;
-        if self.stat(locator).await?.kind != StorageEntryKind::File {
+        let (path, metadata) = self.checked_path_with_metadata(&logical, false).await?;
+        let metadata = metadata.ok_or_else(|| {
+            StorageError::new(StorageErrorCode::NotFound, "目录或文件已不存在，请刷新")
+        })?;
+        if self.entry_from_metadata(&logical, &path, metadata)?.kind != StorageEntryKind::File {
             return Err(StorageError::new(
                 StorageErrorCode::Unsupported,
                 "当前只支持传输普通文件",
@@ -337,8 +347,11 @@ impl StorageBackend for OpenDalLocalBackend {
         use tokio::io::{AsyncReadExt, AsyncSeekExt};
         let length = storage_provider_api::read_range_length(entry, &range)?;
         let logical = self.check_locator(&entry.locator)?;
-        let path = self.checked_path(&logical, false).await?;
-        if self.stat(&entry.locator).await?.kind != StorageEntryKind::File {
+        let (path, metadata) = self.checked_path_with_metadata(&logical, false).await?;
+        let metadata = metadata.ok_or_else(|| {
+            StorageError::new(StorageErrorCode::NotFound, "目录或文件已不存在，请刷新")
+        })?;
+        if self.entry_from_metadata(&logical, &path, metadata)?.kind != StorageEntryKind::File {
             return Err(StorageError::new(
                 StorageErrorCode::Unsupported,
                 "请选择普通文件进行预览",
@@ -381,8 +394,8 @@ impl StorageBackend for OpenDalLocalBackend {
     }
     async fn list(&self, parent: &StorageLocator) -> StorageResult<Vec<StorageEntry>> {
         let logical = self.check_locator(parent)?;
-        let path = self.checked_path(&logical, false).await?;
-        if !tokio::fs::metadata(path).await.map_err(io_error)?.is_dir() {
+        let (_, metadata) = self.checked_path_with_metadata(&logical, false).await?;
+        if !metadata.is_some_and(|meta| meta.is_dir()) {
             return Err(StorageError::new(
                 StorageErrorCode::InvalidPath,
                 "该位置不是目录",
@@ -422,17 +435,18 @@ impl StorageBackend for OpenDalLocalBackend {
 
     async fn stat(&self, locator: &StorageLocator) -> StorageResult<StorageEntry> {
         let logical = self.check_locator(locator)?;
-        let path = self.checked_path(&logical, false).await?;
-        self.entry(&logical, &path).await
+        let (path, metadata) = self.checked_path_with_metadata(&logical, false).await?;
+        let metadata = metadata.ok_or_else(|| {
+            StorageError::new(StorageErrorCode::NotFound, "目录或文件已不存在，请刷新")
+        })?;
+        self.entry_from_metadata(&logical, &path, metadata)
     }
 
     async fn create_dir(&self, locator: &StorageLocator) -> StorageResult<()> {
         let logical = self.check_locator(locator)?;
         self.writable(&logical)?;
-        self.require_absent(&logical).await?;
-        tokio::fs::create_dir(self.checked_path(&logical, true).await?)
-            .await
-            .map_err(io_error)
+        let path = self.require_absent(&logical).await?;
+        tokio::fs::create_dir(path).await.map_err(io_error)
     }
 
     async fn rename(&self, source: &StorageLocator, target: &StorageLocator) -> StorageResult<()> {
@@ -440,9 +454,13 @@ impl StorageBackend for OpenDalLocalBackend {
         let target_path = self.check_locator(target)?;
         self.writable(&source_path)?;
         self.writable(&target_path)?;
-        self.checked_path(&source_path, false).await?;
+        let (resolved_source, metadata) = self.checked_path_with_metadata(&source_path, false).await?;
+        let metadata = metadata.ok_or_else(|| {
+            StorageError::new(StorageErrorCode::NotFound, "目录或文件已不存在，请刷新")
+        })?;
         if !matches!(
-            self.stat(source).await?.kind,
+            self.entry_from_metadata(&source_path, &resolved_source, metadata)?
+                .kind,
             StorageEntryKind::File | StorageEntryKind::Directory
         ) {
             return Err(StorageError::new(
@@ -466,8 +484,11 @@ impl StorageBackend for OpenDalLocalBackend {
     async fn delete(&self, locator: &StorageLocator) -> StorageResult<()> {
         let logical = self.check_locator(locator)?;
         self.writable(&logical)?;
-        self.checked_path(&logical, false).await?;
-        let entry = self.stat(locator).await?;
+        let (resolved, metadata) = self.checked_path_with_metadata(&logical, false).await?;
+        let metadata = metadata.ok_or_else(|| {
+            StorageError::new(StorageErrorCode::NotFound, "目录或文件已不存在，请刷新")
+        })?;
+        let entry = self.entry_from_metadata(&logical, &resolved, metadata)?;
         let path = if entry.kind == StorageEntryKind::Directory {
             if !self.list_for_mutation(locator).await?.is_empty() {
                 return Err(StorageError::new(

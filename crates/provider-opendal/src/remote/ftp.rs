@@ -5,6 +5,7 @@ use super::{
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use std::{
+    collections::HashMap,
     future::Future,
     io,
     net::IpAddr,
@@ -70,17 +71,33 @@ impl AsyncWrite for FtpDataStream {
     }
 }
 
-enum FtpSession {
+enum FtpStream {
     Plain(AsyncFtpStream),
     Secure(AsyncRustlsFtpStream),
 }
 
+struct FtpSession {
+    stream: FtpStream,
+    /// Per-operation directory listing cache scoped to the current working
+    /// directory. Cleared on `cwd` and every mutating command so ancestor
+    /// symlink checks never repeat redundant `LIST` data connections within a
+    /// single operation while never serving stale entries across mutations.
+    listing_cache: HashMap<String, Vec<FtpFile>>,
+}
+
 impl FtpSession {
+    fn new(stream: FtpStream) -> Self {
+        Self {
+            stream,
+            listing_cache: HashMap::new(),
+        }
+    }
+
     async fn resume_transfer(&mut self, offset: usize) -> FtpResult<()> {
         ftp_timeout(async {
-            match self {
-                Self::Plain(session) => session.resume_transfer(offset).await,
-                Self::Secure(session) => session.resume_transfer(offset).await,
+            match &mut self.stream {
+                FtpStream::Plain(session) => session.resume_transfer(offset).await,
+                FtpStream::Secure(session) => session.resume_transfer(offset).await,
             }
         })
         .await
@@ -97,7 +114,7 @@ impl FtpSession {
                 let plain = ftp_timeout(AsyncFtpStream::connect(endpoint))
                     .await
                     .map_err(ftp_error)?;
-                Self::Plain(plain)
+                Self::new(FtpStream::Plain(plain))
             }
             RemoteProtocol::Ftps => {
                 let connector = tls_connector()?;
@@ -107,7 +124,7 @@ impl FtpSession {
                 })
                 .await
                 .map_err(ftp_error)?;
-                Self::Secure(secure)
+                Self::new(FtpStream::Secure(secure))
             }
             _ => return Err(invalid("FTP 会话使用了不匹配的协议")),
         };
@@ -126,9 +143,9 @@ impl FtpSession {
             return Err(invalid("FTP 连接需要用户名"));
         }
         let result = ftp_timeout(async {
-            match self {
-                Self::Plain(session) => session.login(username, password).await,
-                Self::Secure(session) => session.login(username, password).await,
+            match &mut self.stream {
+                FtpStream::Plain(session) => session.login(username, password).await,
+                FtpStream::Secure(session) => session.login(username, password).await,
             }
         })
         .await;
@@ -153,19 +170,20 @@ impl FtpSession {
 
     async fn transfer_type(&mut self, file_type: suppaftp::types::FileType) -> FtpResult<()> {
         ftp_timeout(async {
-            match self {
-                Self::Plain(session) => session.transfer_type(file_type).await,
-                Self::Secure(session) => session.transfer_type(file_type).await,
+            match &mut self.stream {
+                FtpStream::Plain(session) => session.transfer_type(file_type).await,
+                FtpStream::Secure(session) => session.transfer_type(file_type).await,
             }
         })
         .await
     }
 
     async fn cwd(&mut self, path: &str) -> FtpResult<()> {
+        self.listing_cache.clear();
         ftp_timeout(async {
-            match self {
-                Self::Plain(session) => session.cwd(path).await,
-                Self::Secure(session) => session.cwd(path).await,
+            match &mut self.stream {
+                FtpStream::Plain(session) => session.cwd(path).await,
+                FtpStream::Secure(session) => session.cwd(path).await,
             }
         })
         .await
@@ -173,39 +191,46 @@ impl FtpSession {
 
     async fn list(&mut self, path: Option<&str>) -> FtpResult<Vec<String>> {
         ftp_timeout(async {
-            match self {
-                Self::Plain(session) => session.list(path).await,
-                Self::Secure(session) => session.list(path).await,
+            match &mut self.stream {
+                FtpStream::Plain(session) => session.list(path).await,
+                FtpStream::Secure(session) => session.list(path).await,
             }
         })
         .await
     }
 
+    async fn cached_listing(&mut self, parent: &str) -> StorageResult<Vec<FtpFile>> {
+        cached_listing_with(&mut self.listing_cache, &mut self.stream, parent).await
+    }
+
     async fn mkdir(&mut self, path: &str) -> FtpResult<()> {
+        self.listing_cache.clear();
         ftp_timeout(async {
-            match self {
-                Self::Plain(session) => session.mkdir(path).await,
-                Self::Secure(session) => session.mkdir(path).await,
+            match &mut self.stream {
+                FtpStream::Plain(session) => session.mkdir(path).await,
+                FtpStream::Secure(session) => session.mkdir(path).await,
             }
         })
         .await
     }
 
     async fn rm(&mut self, path: &str) -> FtpResult<()> {
+        self.listing_cache.clear();
         ftp_timeout(async {
-            match self {
-                Self::Plain(session) => session.rm(path).await,
-                Self::Secure(session) => session.rm(path).await,
+            match &mut self.stream {
+                FtpStream::Plain(session) => session.rm(path).await,
+                FtpStream::Secure(session) => session.rm(path).await,
             }
         })
         .await
     }
 
     async fn rmdir(&mut self, path: &str) -> FtpResult<()> {
+        self.listing_cache.clear();
         ftp_timeout(async {
-            match self {
-                Self::Plain(session) => session.rmdir(path).await,
-                Self::Secure(session) => session.rmdir(path).await,
+            match &mut self.stream {
+                FtpStream::Plain(session) => session.rmdir(path).await,
+                FtpStream::Secure(session) => session.rmdir(path).await,
             }
         })
         .await
@@ -213,11 +238,11 @@ impl FtpSession {
 
     async fn retr(&mut self, path: &str) -> FtpResult<FtpDataStream> {
         ftp_timeout(async {
-            match self {
-                Self::Plain(session) => {
+            match &mut self.stream {
+                FtpStream::Plain(session) => {
                     session.retr_as_stream(path).await.map(FtpDataStream::Plain)
                 }
-                Self::Secure(session) => session
+                FtpStream::Secure(session) => session
                     .retr_as_stream(path)
                     .await
                     .map(FtpDataStream::Secure),
@@ -227,11 +252,11 @@ impl FtpSession {
     }
 
     async fn finalize(self, stream: FtpDataStream) -> FtpResult<()> {
-        match (self, stream) {
-            (Self::Plain(mut session), FtpDataStream::Plain(stream)) => {
+        match (self.stream, stream) {
+            (FtpStream::Plain(mut session), FtpDataStream::Plain(stream)) => {
                 ftp_timeout(session.finalize_retr_stream(stream)).await
             }
-            (Self::Secure(mut session), FtpDataStream::Secure(stream)) => {
+            (FtpStream::Secure(mut session), FtpDataStream::Secure(stream)) => {
                 ftp_timeout(session.finalize_retr_stream(stream)).await
             }
             _ => Err(FtpError::BadResponse),
@@ -242,12 +267,12 @@ impl FtpSession {
         // Send TLS close_notify for FTPS instead of dropping an active TLS socket.
         // Neither shutdown nor ABOR reads the remaining file data.
         let _ = stream.shutdown().await;
-        match (self, stream) {
-            (Self::Plain(mut session), FtpDataStream::Plain(stream)) => {
+        match (self.stream, stream) {
+            (FtpStream::Plain(mut session), FtpDataStream::Plain(stream)) => {
                 let _ = session.abort(stream).await;
                 let _ = session.quit().await;
             }
-            (Self::Secure(mut session), FtpDataStream::Secure(stream)) => {
+            (FtpStream::Secure(mut session), FtpDataStream::Secure(stream)) => {
                 let _ = session.abort(stream).await;
                 let _ = session.quit().await;
             }
@@ -256,13 +281,14 @@ impl FtpSession {
     }
 
     async fn put(&mut self, path: &str) -> FtpResult<FtpDataStream> {
+        self.listing_cache.clear();
         ftp_timeout(async {
-            match self {
-                Self::Plain(session) => session
+            match &mut self.stream {
+                FtpStream::Plain(session) => session
                     .put_with_stream(path)
                     .await
                     .map(FtpDataStream::Plain),
-                Self::Secure(session) => session
+                FtpStream::Secure(session) => session
                     .put_with_stream(path)
                     .await
                     .map(FtpDataStream::Secure),
@@ -272,11 +298,12 @@ impl FtpSession {
     }
 
     async fn finalize_put(&mut self, stream: FtpDataStream) -> FtpResult<()> {
-        match (self, stream) {
-            (Self::Plain(session), FtpDataStream::Plain(stream)) => {
+        self.listing_cache.clear();
+        match (&mut self.stream, stream) {
+            (FtpStream::Plain(session), FtpDataStream::Plain(stream)) => {
                 ftp_timeout(session.finalize_put_stream(stream)).await
             }
-            (Self::Secure(session), FtpDataStream::Secure(stream)) => {
+            (FtpStream::Secure(session), FtpDataStream::Secure(stream)) => {
                 ftp_timeout(session.finalize_put_stream(stream)).await
             }
             _ => Err(FtpError::BadResponse),
@@ -284,14 +311,110 @@ impl FtpSession {
     }
 
     async fn rename(&mut self, from: &str, to: &str) -> FtpResult<()> {
+        self.listing_cache.clear();
         ftp_timeout(async {
-            match self {
-                Self::Plain(session) => session.rename(from, to).await,
-                Self::Secure(session) => session.rename(from, to).await,
+            match &mut self.stream {
+                FtpStream::Plain(session) => session.rename(from, to).await,
+                FtpStream::Secure(session) => session.rename(from, to).await,
             }
         })
         .await
     }
+}
+
+#[async_trait]
+trait FtpDirectoryLister {
+    async fn list_directory(&mut self, parent: &str) -> StorageResult<Vec<FtpFile>>;
+}
+
+#[async_trait]
+impl FtpDirectoryLister for FtpStream {
+    async fn list_directory(&mut self, parent: &str) -> StorageResult<Vec<FtpFile>> {
+        let path = (!parent.is_empty()).then_some(parent);
+        let lines = ftp_timeout(async {
+            match self {
+                FtpStream::Plain(session) => session.list(path).await,
+                FtpStream::Secure(session) => session.list(path).await,
+            }
+        })
+        .await
+        .map_err(ftp_listing_error)?;
+        parse_listing_lines(lines)
+    }
+}
+
+fn parse_listing_lines(lines: Vec<String>) -> StorageResult<Vec<FtpFile>> {
+    lines
+        .into_iter()
+        .filter(|line| !line.trim_start().starts_with("total "))
+        .map(|line| {
+            ListParser::parse_posix(&line)
+                .or_else(|_| ListParser::parse_dos(&line))
+                .map_err(|_| StorageError::new(StorageErrorCode::Io, "FTP 返回的目录列表无法解析"))
+        })
+        .collect()
+}
+
+async fn cached_listing_with<L: FtpDirectoryLister>(
+    cache: &mut HashMap<String, Vec<FtpFile>>,
+    lister: &mut L,
+    parent: &str,
+) -> StorageResult<Vec<FtpFile>> {
+    if let Some(files) = cache.get(parent) {
+        return Ok(files.clone());
+    }
+    let files = lister.list_directory(parent).await?;
+    cache.insert(parent.to_owned(), files.clone());
+    Ok(files)
+}
+
+async fn ensure_safe_path_with<L: FtpDirectoryLister>(
+    cache: &mut HashMap<String, Vec<FtpFile>>,
+    lister: &mut L,
+    logical: &str,
+    allow_missing_leaf: bool,
+) -> StorageResult<()> {
+    let components: Vec<&str> = logical.split('/').filter(|part| !part.is_empty()).collect();
+    let mut parent = String::new();
+    for (index, component) in components.iter().enumerate() {
+        let files = cached_listing_with(cache, lister, &parent).await?;
+        let file = files.into_iter().find(|file| file.name() == *component);
+        let is_leaf = index + 1 == components.len();
+        let Some(file) = file else {
+            if is_leaf && allow_missing_leaf {
+                return Ok(());
+            }
+            return Err(StorageError::new(
+                StorageErrorCode::NotFound,
+                "远程文件或目录不存在",
+            ));
+        };
+        if file.is_symlink() {
+            return Err(denied("远程路径包含符号链接，已拒绝访问"));
+        }
+        if !is_leaf && !file.is_directory() {
+            return Err(StorageError::new(
+                StorageErrorCode::InvalidPath,
+                "远程路径的父级不是目录",
+            ));
+        }
+        parent = child_path(&parent, component);
+    }
+    Ok(())
+}
+
+async fn safe_leaf_with<L: FtpDirectoryLister>(
+    cache: &mut HashMap<String, Vec<FtpFile>>,
+    lister: &mut L,
+    logical: &str,
+) -> StorageResult<FtpFile> {
+    let (parent, name) = logical.rsplit_once('/').unwrap_or(("", logical));
+    ensure_safe_path_with(cache, lister, parent, false).await?;
+    cached_listing_with(cache, lister, parent)
+        .await?
+        .into_iter()
+        .find(|file| file.name() == name)
+        .ok_or_else(|| StorageError::new(StorageErrorCode::NotFound, "远程文件或目录不存在"))
 }
 
 struct FtpReader {
@@ -494,19 +617,7 @@ impl FtpBackend {
     }
 
     async fn listing(&self, session: &mut FtpSession, parent: &str) -> StorageResult<Vec<FtpFile>> {
-        let path = (!parent.is_empty()).then_some(parent);
-        let lines = session.list(path).await.map_err(ftp_listing_error)?;
-        lines
-            .into_iter()
-            .filter(|line| !line.trim_start().starts_with("total "))
-            .map(|line| {
-                ListParser::parse_posix(&line)
-                    .or_else(|_| ListParser::parse_dos(&line))
-                    .map_err(|_| {
-                        StorageError::new(StorageErrorCode::Io, "FTP 返回的目录列表无法解析")
-                    })
-            })
-            .collect()
+        session.cached_listing(parent).await
     }
 
     async fn ensure_safe_path(
@@ -515,43 +626,17 @@ impl FtpBackend {
         logical: &str,
         allow_missing_leaf: bool,
     ) -> StorageResult<()> {
-        let components: Vec<&str> = logical.split('/').filter(|part| !part.is_empty()).collect();
-        let mut parent = String::new();
-        for (index, component) in components.iter().enumerate() {
-            let files = self.listing(session, &parent).await?;
-            let file = files.into_iter().find(|file| file.name() == *component);
-            let is_leaf = index + 1 == components.len();
-            let Some(file) = file else {
-                if is_leaf && allow_missing_leaf {
-                    return Ok(());
-                }
-                return Err(StorageError::new(
-                    StorageErrorCode::NotFound,
-                    "远程文件或目录不存在",
-                ));
-            };
-            if file.is_symlink() {
-                return Err(denied("远程路径包含符号链接，已拒绝访问"));
-            }
-            if !is_leaf && !file.is_directory() {
-                return Err(StorageError::new(
-                    StorageErrorCode::InvalidPath,
-                    "远程路径的父级不是目录",
-                ));
-            }
-            parent = child_path(&parent, component);
-        }
-        Ok(())
+        ensure_safe_path_with(
+            &mut session.listing_cache,
+            &mut session.stream,
+            logical,
+            allow_missing_leaf,
+        )
+        .await
     }
 
     async fn safe_leaf(&self, session: &mut FtpSession, logical: &str) -> StorageResult<FtpFile> {
-        let (parent, name) = logical.rsplit_once('/').unwrap_or(("", logical));
-        self.ensure_safe_path(session, parent, false).await?;
-        self.listing(session, parent)
-            .await?
-            .into_iter()
-            .find(|file| file.name() == name)
-            .ok_or_else(|| StorageError::new(StorageErrorCode::NotFound, "远程文件或目录不存在"))
+        safe_leaf_with(&mut session.listing_cache, &mut session.stream, logical).await
     }
 
     async fn list_impl(&self, parent: &StorageLocator) -> StorageResult<Vec<StorageEntry>> {
@@ -1298,6 +1383,90 @@ mod tests {
             readonly.create_dir(&blocked).await.unwrap_err().code,
             StorageErrorCode::AccessDenied
         );
+    }
+
+    #[tokio::test]
+    async fn ancestor_listing_cache_deduplicates_lists_and_rejects_symlinks() {
+        struct MockLister {
+            tree: HashMap<&'static str, Vec<&'static str>>,
+            calls: Vec<String>,
+        }
+        #[async_trait]
+        impl FtpDirectoryLister for MockLister {
+            async fn list_directory(&mut self, parent: &str) -> StorageResult<Vec<FtpFile>> {
+                self.calls.push(parent.to_owned());
+                let lines = self
+                    .tree
+                    .get(parent)
+                    .cloned()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect();
+                parse_listing_lines(lines)
+            }
+        }
+        let mut lister = MockLister {
+            tree: HashMap::from([
+                (
+                    "",
+                    vec![
+                        "drwxr-xr-x 2 user group 4096 Jan 01 00:00 photos",
+                        "lrwxrwxrwx 1 user group 12 Jan 01 00:00 escape -> /etc",
+                    ],
+                ),
+                (
+                    "photos",
+                    vec![
+                        "drwxr-xr-x 2 user group 4096 Jan 01 00:00 2026",
+                        "-rw-r--r-- 1 user group 128 Jan 01 00:00 readme.txt",
+                    ],
+                ),
+                (
+                    "photos/2026",
+                    vec![
+                        "-rw-r--r-- 1 user group 1024 Jan 01 00:00 a.jpg",
+                        "lrwxrwxrwx 1 user group 8 Jan 01 00:00 link.jpg -> /tmp/x",
+                    ],
+                ),
+            ]),
+            calls: Vec::new(),
+        };
+        let mut cache = HashMap::new();
+
+        // Checking sibling paths under the same deep parent lists each ancestor
+        // directory only once within the operation.
+        ensure_safe_path_with(&mut cache, &mut lister, "photos/2026", false)
+            .await
+            .unwrap();
+        let leaf = safe_leaf_with(&mut cache, &mut lister, "photos/2026/a.jpg")
+            .await
+            .unwrap();
+        assert_eq!(leaf.name(), "a.jpg");
+        assert!(safe_leaf_with(&mut cache, &mut lister, "photos/2026/b.jpg")
+            .await
+            .is_err());
+        assert_eq!(lister.calls, vec!["", "photos", "photos/2026"]);
+
+        // Symlink ancestor and symlink leaf are still strictly rejected.
+        let err = ensure_safe_path_with(&mut cache, &mut lister, "escape/passwd", false)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, StorageErrorCode::AccessDenied);
+
+        let err = ensure_safe_path_with(&mut cache, &mut lister, "photos/2026/link.jpg", false)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, StorageErrorCode::AccessDenied);
+
+        // Non-directory ancestor is rejected with InvalidPath.
+        let err = ensure_safe_path_with(&mut cache, &mut lister, "photos/readme.txt/child", false)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, StorageErrorCode::InvalidPath);
+
+        // No additional LIST calls were needed for any of the already-cached dirs.
+        assert_eq!(lister.calls, vec!["", "photos", "photos/2026"]);
     }
 
     #[tokio::test]

@@ -229,14 +229,8 @@ fn wire_path(tree: &smb2::Tree, path: &str) -> String {
     }
 }
 
-/// Inspect each path component with FILE_OPEN_REPARSE_POINT before any
-/// high-level operation.  `smb2::FileInfo` intentionally omits attributes,
-/// while a normal CREATE follows a Windows reparse point; this small raw
-/// CREATE/CLOSE probe preserves the provider's root boundary for Samba and
-/// Windows shares.  The final component may be absent for create operations.
-async fn ensure_no_reparse(session: &Arc<Mutex<SmbSession>>, path: &str) -> StorageResult<()> {
-    let prefixes: Vec<String> = path
-        .split('/')
+fn reparse_prefixes(path: &str) -> Vec<String> {
+    path.split('/')
         .filter(|component| !component.is_empty())
         .scan(String::new(), |prefix, component| {
             if prefix.is_empty() {
@@ -247,7 +241,16 @@ async fn ensure_no_reparse(session: &Arc<Mutex<SmbSession>>, path: &str) -> Stor
             }
             Some(prefix.clone())
         })
-        .collect();
+        .collect()
+}
+
+/// Inspect each path component with FILE_OPEN_REPARSE_POINT before any
+/// high-level operation.  `smb2::FileInfo` intentionally omits attributes,
+/// while a normal CREATE follows a Windows reparse point; this small raw
+/// CREATE/CLOSE probe preserves the provider's root boundary for Samba and
+/// Windows shares.  The final component may be absent for create operations.
+async fn ensure_no_reparse(session: &Arc<Mutex<SmbSession>>, path: &str) -> StorageResult<()> {
+    let prefixes = reparse_prefixes(path);
     if prefixes.is_empty() {
         return Ok(());
     }
@@ -496,6 +499,13 @@ async fn open_reader_path(
     path: &str,
 ) -> StorageResult<StorageReader> {
     ensure_no_reparse(session, path).await?;
+    open_reader_path_checked(session, path).await
+}
+
+async fn open_reader_path_checked(
+    session: &Arc<Mutex<SmbSession>>,
+    path: &str,
+) -> StorageResult<StorageReader> {
     let mut session_guard = session.lock().await;
     let SmbSession { client, tree } = &mut *session_guard;
     let file = with_timeout(async { client.open_file_reader(tree, path).await.map_err(smb_error) })
@@ -602,6 +612,10 @@ impl SmbBackend {
 
     async fn stat_path(&self, path: &str) -> StorageResult<smb2::FileInfo> {
         ensure_no_reparse(&self.session, path).await?;
+        self.stat_path_checked(path).await
+    }
+
+    async fn stat_path_checked(&self, path: &str) -> StorageResult<smb2::FileInfo> {
         let mut session_guard = self.session.lock().await;
         let SmbSession { client, tree } = &mut *session_guard;
         with_timeout(async { client.stat(tree, path).await.map_err(smb_error) }).await
@@ -638,9 +652,10 @@ impl SmbBackend {
         let target = self.path(&logical);
         if expected.is_none() {
             self.absent(&target).await?;
+        } else {
+            ensure_no_reparse(&self.session, &target).await?;
         }
         let temporary = sibling_hidden(&target, ".filo-transfer-");
-        ensure_no_reparse(&self.session, &target).await?;
         let mut session_guard = self.session.lock().await;
         let SmbSession { client, tree } = &mut *session_guard;
         let writer = with_timeout(async {
@@ -661,13 +676,11 @@ impl SmbBackend {
         })
     }
 
-    async fn list_path(&self, logical: &str) -> StorageResult<Vec<StorageEntry>> {
-        let path = self.path(logical);
-        ensure_no_reparse(&self.session, &path).await?;
+    async fn list_path_checked(&self, logical: &str, path: &str) -> StorageResult<Vec<StorageEntry>> {
         let mut session_guard = self.session.lock().await;
         let SmbSession { client, tree } = &mut *session_guard;
         let entries =
-            with_timeout(async { client.list_directory(tree, &path).await.map_err(smb_error) })
+            with_timeout(async { client.list_directory(tree, path).await.map_err(smb_error) })
                 .await?;
         entries
             .into_iter()
@@ -711,11 +724,13 @@ impl StorageBackend for SmbBackend {
 
     async fn list(&self, parent: &StorageLocator) -> StorageResult<Vec<StorageEntry>> {
         let logical = self.check_locator(parent)?;
-        let info = self.stat_path(&self.path(&logical)).await?;
+        let path = self.path(&logical);
+        ensure_no_reparse(&self.session, &path).await?;
+        let info = self.stat_path_checked(&path).await?;
         if !info.is_directory {
             return Err(invalid_path("该位置不是目录"));
         }
-        self.list_path(&logical).await
+        self.list_path_checked(&logical, &path).await
     }
 
     async fn list_for_mutation(&self, parent: &StorageLocator) -> StorageResult<Vec<StorageEntry>> {
@@ -800,7 +815,7 @@ impl StorageBackend for SmbBackend {
                 "请选择普通文件，文件夹不能作为文件读取",
             ));
         }
-        open_reader_path(&self.session, &path).await
+        open_reader_path_checked(&self.session, &path).await
     }
 
     async fn read_range(
@@ -815,7 +830,6 @@ impl StorageBackend for SmbBackend {
         if self.stat_path(&path).await?.is_directory {
             return Err(unsupported("请选择普通文件进行预览"));
         }
-        ensure_no_reparse(&self.session, &path).await?;
         let mut guard = self.session.lock().await;
         let SmbSession { client, tree } = &mut *guard;
         let file = with_timeout(async {
@@ -845,8 +859,7 @@ impl StorageBackend for SmbBackend {
     ) -> StorageResult<Option<Box<dyn StagedWrite>>> {
         let logical = self.check_locator(source)?;
         let from = self.path(&logical);
-        ensure_no_reparse(&self.session, &from).await?;
-        if self.stat(source).await?.kind != StorageEntryKind::File {
+        if self.stat_path(&from).await?.is_directory {
             return Err(unsupported("仅支持复制普通文件"));
         }
         let mut staged = self.prepare_staged_write(target, None).await?;
@@ -1003,7 +1016,8 @@ impl SmbStagedWrite {
     }
 
     async fn stat_target(&mut self) -> StorageResult<smb2::FileInfo> {
-        ensure_no_reparse(&self.session, &self.target).await?;
+        // `commit()` already validated `self.target` with `ensure_no_reparse`
+        // immediately before entering `publish_replace()`.
         let mut session_guard = self.session.lock().await;
         let SmbSession { client, tree } = &mut *session_guard;
         with_timeout(async { client.stat(tree, &self.target).await.map_err(smb_error) }).await
@@ -1087,6 +1101,20 @@ mod tests {
         assert_eq!(join_remote_path("", "file"), "file");
         assert_eq!(join_remote_path("share-root", "file"), "share-root/file");
         assert_eq!(join_remote_path("share-root", ""), "share-root");
+    }
+
+    #[test]
+    fn reparse_prefixes_walks_every_component_in_order() {
+        assert!(reparse_prefixes("").is_empty());
+        assert_eq!(
+            reparse_prefixes("share/photos/2026/shot.jpg"),
+            vec![
+                "share",
+                "share/photos",
+                "share/photos/2026",
+                "share/photos/2026/shot.jpg",
+            ]
+        );
     }
 
     /// Run against the disposable SMB2 server from

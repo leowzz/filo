@@ -192,6 +192,7 @@ fn rejects_credential_urls_and_preserves_volume_boundaries() {
 struct TestS3 {
     endpoint: String,
     reads: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    copy_if_matches: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
     stopped: std::sync::Arc<std::sync::atomic::AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
@@ -205,6 +206,8 @@ impl TestS3 {
         listener.set_nonblocking(true).unwrap();
         let reads = Arc::new(Mutex::new(Vec::new()));
         let requests = reads.clone();
+        let copy_if_matches = Arc::new(Mutex::new(Vec::new()));
+        let recorded_if_matches = copy_if_matches.clone();
         let stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let stop = stopped.clone();
         let thread = std::thread::spawn(move || {
@@ -283,14 +286,33 @@ impl TestS3 {
                     "PUT" => {
                         if let Some(source) = headers.get("x-amz-copy-source") {
                             let source = format!("/{}", source.trim_start_matches('/'));
-                            let mut bytes = objects[&source].clone();
-                            if corrupt && !bytes.is_empty() {
-                                bytes[0] ^= 1;
+                            if let Some(if_match) = headers.get("x-amz-copy-source-if-match") {
+                                recorded_if_matches.lock().unwrap().push(if_match.clone());
+                                let expected =
+                                    etags.get(&source).map(|e| format!("\"{e}\"")).unwrap_or_default();
+                                if if_match != &expected {
+                                    status = "412 Precondition Failed";
+                                    b"<Error><Code>PreconditionFailed</Code></Error>".to_vec()
+                                } else {
+                                    let mut bytes = objects[&source].clone();
+                                    if corrupt && !bytes.is_empty() {
+                                        bytes[0] ^= 1;
+                                    }
+                                    let etag = format!("{:x}", Md5::digest(&bytes));
+                                    etags.insert(path.into(), etag.clone());
+                                    objects.insert(path.into(), bytes);
+                                    format!("<CopyObjectResult><ETag>\"{etag}\"</ETag><LastModified>2026-09-16T00:00:00Z</LastModified></CopyObjectResult>").into_bytes()
+                                }
+                            } else {
+                                let mut bytes = objects[&source].clone();
+                                if corrupt && !bytes.is_empty() {
+                                    bytes[0] ^= 1;
+                                }
+                                let etag = format!("{:x}", Md5::digest(&bytes));
+                                etags.insert(path.into(), etag.clone());
+                                objects.insert(path.into(), bytes);
+                                format!("<CopyObjectResult><ETag>\"{etag}\"</ETag><LastModified>2026-09-16T00:00:00Z</LastModified></CopyObjectResult>").into_bytes()
                             }
-                            let etag = format!("{:x}", Md5::digest(&bytes));
-                            etags.insert(path.into(), etag.clone());
-                            objects.insert(path.into(), bytes);
-                            format!("<CopyObjectResult><ETag>\"{etag}\"</ETag><LastModified>2026-09-16T00:00:00Z</LastModified></CopyObjectResult>").into_bytes()
                         } else {
                             if corrupt_upload
                                 && path.contains(".filo-transfer-")
@@ -316,7 +338,9 @@ impl TestS3 {
                         }
                     },
                     "DELETE" => {
+                        status = "204 No Content";
                         objects.remove(path);
+                        etags.remove(path);
                         Vec::new()
                     }
                     _ => panic!("unexpected S3 method {method}"),
@@ -333,6 +357,7 @@ impl TestS3 {
         Self {
             endpoint,
             reads,
+            copy_if_matches,
             stopped,
             thread: Some(thread),
         }
@@ -423,4 +448,134 @@ async fn s3_commit_verifies_provider_hash_without_download_and_rejects_corruptio
             );
         }
     }
+}
+
+#[tokio::test]
+async fn s3_rename_uses_server_side_copy_without_downloading_object() {
+    for corrupt in [false, true] {
+        let server = TestS3::new(corrupt, false);
+        let volume = StorageVolume {
+            id: Uuid::new_v4(),
+            connection_id: Uuid::new_v4(),
+            name: "fixture".into(),
+            root: VolumeRoot::S3 {
+                bucket: "bucket".into(),
+                prefix: "photos".into(),
+            },
+            read_only: false,
+        };
+        let backend = OpenDalS3Backend::new(
+            &volume,
+            &S3ConnectionConfig {
+                provider: None,
+                endpoint: Some(server.endpoint.clone()),
+                region: "us-east-1".into(),
+                force_path_style: true,
+            },
+            &S3Credentials {
+                access_key_id: "test".into(),
+                secret_access_key: "test".into(),
+                session_token: None,
+            },
+        )
+        .unwrap();
+        let source = StorageLocator {
+            volume_id: volume.id,
+            logical_path: "album/old name.bin".into(),
+            version_id: None,
+        };
+        let target = StorageLocator {
+            volume_id: volume.id,
+            logical_path: "album/new name.bin".into(),
+            version_id: None,
+        };
+        backend
+            .operator
+            .write("album/old name.bin", "payload-for-server-side-rename")
+            .await
+            .unwrap();
+        let before = backend.stat(&source).await.unwrap();
+
+        let result = backend.rename(&source, &target).await;
+        assert!(
+            server.reads.lock().unwrap().is_empty(),
+            "rename must use CopyObject + HEAD, never GET"
+        );
+        assert_eq!(
+            server.copy_if_matches.lock().unwrap().as_slice(),
+            &[before.etag.unwrap()]
+        );
+        if corrupt {
+            assert_eq!(result.unwrap_err().code, StorageErrorCode::Conflict);
+            assert!(backend.operator.exists("album/old name.bin").await.unwrap());
+        } else {
+            result.unwrap();
+            assert!(!backend.operator.exists("album/old name.bin").await.unwrap());
+            assert_eq!(
+                backend
+                    .operator
+                    .read("album/new name.bin")
+                    .await
+                    .unwrap()
+                    .to_vec(),
+                b"payload-for-server-side-rename"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn s3_rename_handles_multipart_source_etag_without_download() {
+    let server = TestS3::new(false, false);
+    let volume = StorageVolume {
+        id: Uuid::new_v4(),
+        connection_id: Uuid::new_v4(),
+        name: "fixture".into(),
+        root: VolumeRoot::S3 {
+            bucket: "bucket".into(),
+            prefix: String::new(),
+        },
+        read_only: false,
+    };
+    let backend = OpenDalS3Backend::new(
+        &volume,
+        &S3ConnectionConfig {
+            provider: None,
+            endpoint: Some(server.endpoint.clone()),
+            region: "us-east-1".into(),
+            force_path_style: true,
+        },
+        &S3Credentials {
+            access_key_id: "test".into(),
+            secret_access_key: "test".into(),
+            session_token: None,
+        },
+    )
+    .unwrap();
+    let source = StorageLocator {
+        volume_id: volume.id,
+        logical_path: "multi.bin".into(),
+        version_id: None,
+    };
+    let target = StorageLocator {
+        volume_id: volume.id,
+        logical_path: "multi-renamed.bin".into(),
+        version_id: None,
+    };
+    // Upload > 8 MiB via staged write so the source object gets a multipart ETag (`<md5>-2`).
+    let mut writer = backend.stage_write(&source).await.unwrap();
+    let payload = vec![7u8; 9 * 1024 * 1024 + 5];
+    for chunk in payload.chunks(256 * 1024) {
+        writer.write(chunk).await.unwrap();
+    }
+    writer.commit().await.unwrap();
+
+    backend.rename(&source, &target).await.unwrap();
+    assert!(
+        server.reads.lock().unwrap().is_empty(),
+        "multipart rename must never GET object bytes"
+    );
+    assert!(!backend.operator.exists("multi.bin").await.unwrap());
+    let renamed = backend.stat(&target).await.unwrap();
+    assert_eq!(renamed.size, Some(payload.len() as u64));
 }

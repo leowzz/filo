@@ -19,6 +19,19 @@ impl OpenDalLocalBackend {
         logical: &str,
         allow_missing_leaf: bool,
     ) -> StorageResult<PathBuf> {
+        self.checked_path_with_metadata(logical, allow_missing_leaf)
+            .await
+            .map(|(path, _)| path)
+    }
+
+    /// Validates root and every path component once, returning the resolved
+    /// path alongside the leaf `symlink_metadata` (or `None` when
+    /// `allow_missing_leaf` is true and the final component does not exist).
+    pub(super) async fn checked_path_with_metadata(
+        &self,
+        logical: &str,
+        allow_missing_leaf: bool,
+    ) -> StorageResult<(PathBuf, Option<std::fs::Metadata>)> {
         let canonical_root = tokio::fs::canonicalize(&self.root)
             .await
             .map_err(io_error)?;
@@ -30,6 +43,19 @@ impl OpenDalLocalBackend {
         }
         let mut current = self.root.clone();
         let parts: Vec<_> = logical.split('/').filter(|part| !part.is_empty()).collect();
+        if parts.is_empty() {
+            let metadata = tokio::fs::symlink_metadata(&current)
+                .await
+                .map_err(io_error)?;
+            if metadata.file_type().is_symlink() || !metadata.is_dir() {
+                return Err(StorageError::new(
+                    StorageErrorCode::InvalidPath,
+                    "存储根目录已变化，请重新添加",
+                ));
+            }
+            return Ok((current, Some(metadata)));
+        }
+        let mut leaf_metadata = None;
         for (index, part) in parts.iter().enumerate() {
             current.push(part);
             match tokio::fs::symlink_metadata(&current).await {
@@ -46,13 +72,16 @@ impl OpenDalLocalBackend {
                             "父路径不是目录",
                         ));
                     }
+                    if index + 1 == parts.len() {
+                        leaf_metadata = Some(metadata);
+                    }
                 }
                 Err(error)
                     if allow_missing_leaf
                         && index + 1 == parts.len()
                         && error.kind() == std::io::ErrorKind::NotFound =>
                 {
-                    return Ok(current)
+                    return Ok((current, None));
                 }
                 Err(error) => return Err(io_error(error)),
             }
@@ -64,7 +93,7 @@ impl OpenDalLocalBackend {
                 "路径超出存储根目录",
             ));
         }
-        Ok(current)
+        Ok((current, leaf_metadata))
     }
 
     pub(super) fn writable(&self, path: &str) -> StorageResult<()> {
@@ -83,15 +112,14 @@ impl OpenDalLocalBackend {
         Ok(())
     }
 
-    pub(super) async fn require_absent(&self, logical: &str) -> StorageResult<()> {
-        let path = self.checked_path(logical, true).await?;
-        match tokio::fs::symlink_metadata(path).await {
-            Ok(_) => Err(StorageError::new(
+    pub(super) async fn require_absent(&self, logical: &str) -> StorageResult<PathBuf> {
+        let (path, existing) = self.checked_path_with_metadata(logical, true).await?;
+        if existing.is_some() {
+            return Err(StorageError::new(
                 StorageErrorCode::AlreadyExists,
                 "同名项目已存在，不会覆盖",
-            )),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(e) => Err(io_error(e)),
+            ));
         }
+        Ok(path)
     }
 }

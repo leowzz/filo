@@ -1,11 +1,9 @@
 use super::checksum::{UploadChecksum, PART_SIZE};
 use super::{error, invalid, OpenDalS3Backend};
 use opendal::{Operator, Writer};
-use sha2::{Digest, Sha256};
 use std::sync::Arc;
 use storage_domain::*;
 use storage_provider_api::{StagedWrite, StorageReader, TransferLimits};
-use tokio::io::AsyncReadExt;
 use tokio_util::compat::FuturesAsyncReadCompatExt;
 use uuid::Uuid;
 
@@ -27,22 +25,6 @@ pub(super) async fn reader(
             .map_err(error)?
             .compat(),
     )))
-}
-pub(super) async fn digest(mut source: StorageReader) -> StorageResult<(u64, Vec<u8>)> {
-    let mut hash = Sha256::new();
-    let mut size = 0;
-    let mut buffer = vec![0; 256 * 1024];
-    loop {
-        let n = source
-            .read(&mut buffer)
-            .await
-            .map_err(|_| StorageError::new(StorageErrorCode::Network, "S3 内容校验读取失败"))?;
-        if n == 0 {
-            return Ok((size, hash.finalize().to_vec()));
-        }
-        size += n as u64;
-        hash.update(&buffer[..n]);
-    }
 }
 
 impl OpenDalS3Backend {

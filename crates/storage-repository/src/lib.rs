@@ -7,12 +7,15 @@ use storage_domain::*;
 use uuid::Uuid;
 mod photography;
 
+pub const DEFAULT_TRANSFER_HISTORY_RETENTION: usize = 500;
+
 #[derive(Clone)]
 pub struct Repository {
     pool: SqlitePool,
 }
 
-fn database_error(_: impl std::fmt::Display) -> StorageError {
+fn database_error(error: impl std::fmt::Display) -> StorageError {
+    eprintln!("[storage-repository] database error: {error}");
     StorageError::new(StorageErrorCode::Internal, "无法读取或保存本地配置数据库")
 }
 
@@ -50,7 +53,10 @@ impl Repository {
             .map_err(database_error)?;
         sqlx::query("UPDATE transfer_jobs SET state = 'interrupted' WHERE state IN ('running', 'verifying', 'queued')")
             .execute(&pool).await.map_err(database_error)?;
-        Ok(Self { pool })
+        let repo = Self { pool };
+        repo.prune_terminal_transfers(DEFAULT_TRANSFER_HISTORY_RETENTION)
+            .await?;
+        Ok(repo)
     }
 
     pub async fn list_connections(&self) -> StorageResult<Vec<StorageConnection>> {
@@ -114,7 +120,32 @@ impl Repository {
             .bind(job.error_code.as_ref().map(serde_json::to_string).transpose().map_err(database_error)?)
             .bind(&job.error_message).bind(&job.created_at).bind(&job.updated_at)
             .execute(&self.pool).await.map_err(database_error)?;
+        if !job.state.active() {
+            self.prune_terminal_transfers(DEFAULT_TRANSFER_HISTORY_RETENTION)
+                .await?;
+        }
         Ok(())
+    }
+
+    /// Deletes the oldest terminal transfer jobs beyond `max_terminal_jobs`,
+    /// preserving all active (`queued`, `running`, `verifying`) jobs.
+    pub async fn prune_terminal_transfers(&self, max_terminal_jobs: usize) -> StorageResult<u64> {
+        let keep = i64::try_from(max_terminal_jobs).unwrap_or(i64::MAX);
+        let result = sqlx::query(
+            "DELETE FROM transfer_jobs \
+             WHERE state NOT IN ('queued', 'running', 'verifying') \
+               AND id NOT IN ( \
+                   SELECT id FROM transfer_jobs \
+                   WHERE state NOT IN ('queued', 'running', 'verifying') \
+                   ORDER BY created_at DESC, id DESC \
+                   LIMIT ? \
+               )",
+        )
+        .bind(keep)
+        .execute(&self.pool)
+        .await
+        .map_err(database_error)?;
+        Ok(result.rows_affected())
     }
 
     pub async fn list_transfers(&self) -> StorageResult<Vec<TransferJob>> {
@@ -462,5 +493,70 @@ mod tests {
         assert_eq!(volumes[0].id, first.id);
         assert!(volumes[0].read_only);
         assert_eq!(reopened.list_connections().await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn transfer_jobs_index_exists_and_retention_prunes_oldest_terminal_jobs() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("retention.db");
+        let repo = Repository::open(&db).await.unwrap();
+
+        let index_name: Option<String> = sqlx::query_scalar(
+            "SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_transfer_jobs_created_at_id'",
+        )
+        .fetch_optional(&repo.pool)
+        .await
+        .unwrap();
+        assert_eq!(index_name.as_deref(), Some("idx_transfer_jobs_created_at_id"));
+
+        let make_job = |state: TransferState, minute: u32| TransferJob {
+            id: Uuid::new_v4(),
+            kind: TransferKind::Copy,
+            source: StorageLocator {
+                volume_id: Uuid::new_v4(),
+                logical_path: format!("src-{minute}"),
+                version_id: None,
+            },
+            destination: StorageLocator {
+                volume_id: Uuid::new_v4(),
+                logical_path: format!("dst-{minute}"),
+                version_id: None,
+            },
+            state,
+            bytes_total: Some(10),
+            bytes_transferred: 10,
+            error_code: None,
+            error_message: None,
+            created_at: format!("2026-09-16T00:{minute:02}:00Z"),
+            updated_at: format!("2026-09-16T00:{minute:02}:00Z"),
+        };
+
+        // Insert 5 terminal jobs and 2 active jobs (including one older than all terminal jobs).
+        let active_old = make_job(TransferState::Running, 0);
+        let active_new = make_job(TransferState::Queued, 10);
+        repo.save_transfer(&active_old).await.unwrap();
+        repo.save_transfer(&active_new).await.unwrap();
+        let mut terminal_ids = Vec::new();
+        for minute in 1..=5 {
+            let job = make_job(TransferState::Completed, minute);
+            terminal_ids.push(job.id);
+            repo.save_transfer(&job).await.unwrap();
+        }
+
+        let pruned = repo.prune_terminal_transfers(2).await.unwrap();
+        assert_eq!(pruned, 3);
+
+        let remaining = repo.list_transfers().await.unwrap();
+        let remaining_ids: Vec<Uuid> = remaining.iter().map(|job| job.id).collect();
+        // Both active jobs must survive regardless of timestamp.
+        assert!(remaining_ids.contains(&active_old.id));
+        assert!(remaining_ids.contains(&active_new.id));
+        // Only the 2 newest terminal jobs (minutes 4 and 5) survive.
+        assert!(remaining_ids.contains(&terminal_ids[3]));
+        assert!(remaining_ids.contains(&terminal_ids[4]));
+        assert!(!remaining_ids.contains(&terminal_ids[0]));
+        assert!(!remaining_ids.contains(&terminal_ids[1]));
+        assert!(!remaining_ids.contains(&terminal_ids[2]));
+        assert_eq!(remaining.len(), 4);
     }
 }

@@ -1,13 +1,12 @@
 use super::{io_error, OpenDalLocalBackend};
 use storage_domain::*;
-use storage_provider_api::{StagedWrite, StorageBackend, StorageReader};
+use storage_provider_api::{StagedWrite, StorageReader};
 use tokio::io::{AsyncSeekExt, AsyncWriteExt};
-use uuid::Uuid;
 
 struct LocalStagedWrite {
     temporary: tempfile::NamedTempFile,
     writer: tokio::fs::File,
-    volume: StorageVolume,
+    backend: OpenDalLocalBackend,
     target: StorageLocator,
     expected: Option<StorageEntry>,
 }
@@ -30,10 +29,18 @@ impl StagedWrite for LocalStagedWrite {
     }
 
     async fn commit(self: Box<Self>) -> StorageResult<()> {
-        let backend = OpenDalLocalBackend::new(&self.volume).await?;
-        let logical = backend.check_locator(&self.target)?;
-        if let Some(expected) = &self.expected {
-            let current = backend.stat(&self.target).await?;
+        let logical = self.backend.check_locator(&self.target)?;
+        let target = if let Some(expected) = &self.expected {
+            let (path, metadata) = self
+                .backend
+                .checked_path_with_metadata(&logical, false)
+                .await?;
+            let metadata = metadata.ok_or_else(|| {
+                StorageError::new(StorageErrorCode::NotFound, "目录或文件已不存在，请刷新")
+            })?;
+            let current = self
+                .backend
+                .entry_from_metadata(&logical, &path, metadata)?;
             if current.kind != StorageEntryKind::File
                 || current.size != expected.size
                 || current.modified_at != expected.modified_at
@@ -43,10 +50,10 @@ impl StagedWrite for LocalStagedWrite {
                     "目标文件已变化，未覆盖，请重新确认",
                 ));
             }
+            path
         } else {
-            backend.require_absent(&logical).await?;
-        }
-        let target = backend.checked_path(&logical, true).await?;
+            self.backend.require_absent(&logical).await?
+        };
         let replace = self.expected.is_some();
         let Self {
             temporary, writer, ..
@@ -90,8 +97,11 @@ impl OpenDalLocalBackend {
         target: &StorageLocator,
     ) -> StorageResult<Box<dyn StagedWrite>> {
         let logical = self.check_locator(source)?;
-        let from = self.checked_path(&logical, false).await?;
-        if self.stat(source).await?.kind != StorageEntryKind::File {
+        let (from, metadata) = self.checked_path_with_metadata(&logical, false).await?;
+        let metadata = metadata.ok_or_else(|| {
+            StorageError::new(StorageErrorCode::NotFound, "目录或文件已不存在，请刷新")
+        })?;
+        if self.entry_from_metadata(&logical, &from, metadata)?.kind != StorageEntryKind::File {
             return Err(StorageError::new(
                 StorageErrorCode::Unsupported,
                 "仅支持复制普通文件",
@@ -111,17 +121,17 @@ impl OpenDalLocalBackend {
     ) -> StorageResult<LocalStagedWrite> {
         let logical = self.check_locator(locator)?;
         self.writable(&logical)?;
-        if let Some(entry) = &expected {
+        let path = if let Some(entry) = &expected {
             if entry.kind != StorageEntryKind::File {
                 return Err(StorageError::new(
                     StorageErrorCode::Conflict,
                     "仅能用文件覆盖同名文件",
                 ));
             }
+            self.checked_path(&logical, true).await?
         } else {
-            self.require_absent(&logical).await?;
-        }
-        let path = self.checked_path(&logical, true).await?;
+            self.require_absent(&logical).await?
+        };
         let parent = path
             .parent()
             .ok_or_else(|| StorageError::new(StorageErrorCode::InvalidPath, "无效的目标目录"))?
@@ -140,15 +150,7 @@ impl OpenDalLocalBackend {
             writer,
             expected,
             target: locator.clone(),
-            volume: StorageVolume {
-                id: self.volume_id,
-                connection_id: Uuid::nil(),
-                name: String::new(),
-                root: VolumeRoot::Local {
-                    root_path: self.root.clone(),
-                },
-                read_only: self.read_only,
-            },
+            backend: self.clone(),
         })
     }
 }

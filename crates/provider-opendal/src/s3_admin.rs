@@ -54,18 +54,18 @@ impl S3Admin {
         config: &S3ConnectionConfig,
         credentials: &S3Credentials,
     ) -> StorageResult<Self> {
-        // Reuse the ordinary provider's validation and credential/endpoint boundaries.
-        let backend = crate::OpenDalS3Backend::new(volume, config, credentials)?;
-        let VolumeRoot::S3 { bucket, prefix } = &volume.root else {
-            return Err(invalid("需要 S3 连接"));
-        };
+        // Reuse the ordinary provider's validation and credential/endpoint boundaries
+        // without constructing an unused OpenDAL operator.
+        let (_, bucket, prefix, client) =
+            crate::s3::validate_and_build_client(volume, config, credentials)?;
+        let tos_stats = crate::tos_stats::TosStats::new(config, credentials, &bucket);
         Ok(Self {
-            client: backend.s3_client,
-            bucket: bucket.clone(),
-            prefix: normalize_path(prefix)?,
+            client,
+            bucket,
+            prefix,
             read_only: volume.read_only,
             region: config.region.clone(),
-            tos_stats: crate::tos_stats::TosStats::new(config, credentials, bucket),
+            tos_stats,
         })
     }
     pub async fn test_connection(&self) -> StorageResult<()> {
@@ -76,7 +76,7 @@ impl S3Admin {
         } else {
             format!("{}/", self.prefix)
         };
-        tokio::time::timeout(Duration::from_secs(2), async {
+        tokio::time::timeout(Duration::from_secs(10), async {
             self.client
                 .list_objects_v2()
                 .bucket(&self.bucket)
@@ -91,7 +91,7 @@ impl S3Admin {
         .map_err(|_| {
             let mut error = StorageError::new(
                 StorageErrorCode::Timeout,
-                "连接测试超时（2 秒），请检查网络和服务地址后重试",
+                "连接测试超时（10 秒），请检查网络和服务地址后重试",
             );
             error.retryable = true;
             error
@@ -508,68 +508,98 @@ impl S3Admin {
                 if r.content_length.unwrap_or(0) > 5 * 1024 * 1024 * 1024 {
                     return Err(invalid("超过 5 GiB 的对象暂不支持原地修改 Metadata"));
                 }
-                // Self-copy preserves data, tags and standard headers; explicitly retain ACL grants too.
-                let acl = self
+                // Self-copy preserves data, tags and standard headers; retain ACL grants when supported.
+                // Buckets with "Bucket owner enforced" (ACLs disabled) or accounts without GetObjectAcl
+                // return AccessControlListNotSupported / AccessDenied; proceed without ACL grant headers.
+                let acl = match self
                     .client
                     .get_object_acl()
                     .bucket(&self.bucket)
                     .key(&key)
                     .send()
                     .await
-                    .map_err(failure)?;
-                let owner = acl.owner().and_then(|owner| owner.id());
-                // RustFS omits the ID on its sole default owner grant. No other
-                // incomplete grant can be safely translated into a CopyObject header.
-                let private = acl.grants().iter().all(|grant| {
-                    grant.permission() == Some(&Permission::FullControl)
-                        && grant.grantee().is_some_and(|g| {
-                            g.id() == owner
-                                || (acl.grants().len() == 1
-                                    && g.r#type() == &Type::CanonicalUser
-                                    && g.id().is_none()
-                                    && g.uri().is_none()
-                                    && g.email_address().is_none())
-                        })
-                });
-                let grant_header = |permission: Permission| -> StorageResult<Option<String>> {
-                    if private {
-                        return Ok(None);
+                {
+                    Ok(acl) => Some(acl),
+                    Err(error)
+                        if matches!(
+                            error.as_service_error().and_then(|e| e.code()),
+                            Some(
+                                "AccessControlListNotSupported"
+                                    | "AccessDenied"
+                                    | "NotImplemented"
+                            )
+                        ) =>
+                    {
+                        None
                     }
-                    let values = acl
-                        .grants()
-                        .iter()
-                        .filter(|g| g.permission() == Some(&permission))
-                        .map(|grant| {
-                            let grantee =
-                                grant.grantee().ok_or_else(|| invalid("无法保留原 ACL"))?;
-                            let (kind, value) = if let Some(id) = grantee.id() {
-                                ("id", id)
-                            } else if let Some(uri) = grantee.uri() {
-                                ("uri", uri)
-                            } else {
-                                return Err(invalid("此 ACL 授权暂不支持保留"));
-                            };
-                            if value.contains(['"', '\r', '\n']) {
-                                return Err(invalid("无效的 ACL 授权"));
-                            }
-                            Ok(format!("{kind}=\"{value}\""))
-                        })
-                        .collect::<StorageResult<Vec<_>>>()?;
-                    Ok((!values.is_empty()).then(|| values.join(",")))
+                    Err(error) => return Err(failure(error)),
                 };
-                if acl.grants().iter().any(|g| {
-                    !matches!(
-                        g.permission(),
-                        Some(
-                            Permission::FullControl
-                                | Permission::Read
-                                | Permission::ReadAcp
-                                | Permission::WriteAcp
+                let (grant_full_control, grant_read, grant_read_acp, grant_write_acp) =
+                    if let Some(acl) = acl {
+                        let owner = acl.owner().and_then(|owner| owner.id());
+                        // RustFS omits the ID on its sole default owner grant. No other
+                        // incomplete grant can be safely translated into a CopyObject header.
+                        let private = acl.grants().iter().all(|grant| {
+                            grant.permission() == Some(&Permission::FullControl)
+                                && grant.grantee().is_some_and(|g| {
+                                    g.id() == owner
+                                        || (acl.grants().len() == 1
+                                            && g.r#type() == &Type::CanonicalUser
+                                            && g.id().is_none()
+                                            && g.uri().is_none()
+                                            && g.email_address().is_none())
+                                })
+                        });
+                        if acl.grants().iter().any(|g| {
+                            !matches!(
+                                g.permission(),
+                                Some(
+                                    Permission::FullControl
+                                        | Permission::Read
+                                        | Permission::ReadAcp
+                                        | Permission::WriteAcp
+                                )
+                            )
+                        }) {
+                            return Err(invalid("对象包含不能保留的 ACL 授权，Metadata 未修改"));
+                        }
+                        let grant_header =
+                            |permission: Permission| -> StorageResult<Option<String>> {
+                                if private {
+                                    return Ok(None);
+                                }
+                                let values = acl
+                                    .grants()
+                                    .iter()
+                                    .filter(|g| g.permission() == Some(&permission))
+                                    .map(|grant| {
+                                        let grantee = grant
+                                            .grantee()
+                                            .ok_or_else(|| invalid("无法保留原 ACL"))?;
+                                        let (kind, value) = if let Some(id) = grantee.id() {
+                                            ("id", id)
+                                        } else if let Some(uri) = grantee.uri() {
+                                            ("uri", uri)
+                                        } else {
+                                            return Err(invalid("此 ACL 授权暂不支持保留"));
+                                        };
+                                        if value.contains(['"', '\r', '\n']) {
+                                            return Err(invalid("无效的 ACL 授权"));
+                                        }
+                                        Ok(format!("{kind}=\"{value}\""))
+                                    })
+                                    .collect::<StorageResult<Vec<_>>>()?;
+                                Ok((!values.is_empty()).then(|| values.join(",")))
+                            };
+                        (
+                            grant_header(Permission::FullControl)?,
+                            grant_header(Permission::Read)?,
+                            grant_header(Permission::ReadAcp)?,
+                            grant_header(Permission::WriteAcp)?,
                         )
-                    )
-                }) {
-                    return Err(invalid("对象包含不能保留的 ACL 授权，Metadata 未修改"));
-                }
+                    } else {
+                        (None, None, None, None)
+                    };
                 #[allow(deprecated)]
                 let expires = r.expires;
                 self.client
@@ -594,10 +624,10 @@ impl S3Admin {
                     .set_website_redirect_location(r.website_redirect_location)
                     .set_server_side_encryption(r.server_side_encryption)
                     .set_ssekms_key_id(r.ssekms_key_id)
-                    .set_grant_full_control(grant_header(Permission::FullControl)?)
-                    .set_grant_read(grant_header(Permission::Read)?)
-                    .set_grant_read_acp(grant_header(Permission::ReadAcp)?)
-                    .set_grant_write_acp(grant_header(Permission::WriteAcp)?)
+                    .set_grant_full_control(grant_full_control)
+                    .set_grant_read(grant_read)
+                    .set_grant_read_acp(grant_read_acp)
+                    .set_grant_write_acp(grant_write_acp)
                     .send()
                     .await
                     .map_err(failure)?;
@@ -874,13 +904,13 @@ mod tests {
         .unwrap();
 
         let started = Instant::now();
-        let error = tokio::time::timeout(Duration::from_secs(3), backend.test_connection())
+        let error = tokio::time::timeout(Duration::from_secs(12), backend.test_connection())
             .await
             .expect("connection test must stop before the general request timeout")
             .unwrap_err();
         assert_eq!(error.code, StorageErrorCode::Timeout);
         assert!(error.retryable);
-        assert!(started.elapsed() >= Duration::from_secs(2));
+        assert!(started.elapsed() >= Duration::from_secs(10));
     }
 
     #[tokio::test]
@@ -1127,6 +1157,109 @@ mod tests {
             } else {
                 assert_eq!(result.unwrap_err().code, StorageErrorCode::Unsupported);
             }
+            server.await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn set_metadata_succeeds_when_bucket_disables_acls() {
+        for (acl_status, acl_code) in [
+            ("400 Bad Request", "AccessControlListNotSupported"),
+            ("403 Forbidden", "AccessDenied"),
+        ] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let endpoint = format!("http://{}", listener.local_addr().unwrap());
+            let server = tokio::spawn(async move {
+                for step in 0..3 {
+                    let (mut socket, _) = listener.accept().await.unwrap();
+                    let mut request = Vec::new();
+                    let mut buf = [0u8; 4096];
+                    while !request.windows(4).any(|b| b == b"\r\n\r\n") {
+                        let n = socket.read(&mut buf).await.unwrap();
+                        assert!(n > 0);
+                        request.extend_from_slice(&buf[..n]);
+                    }
+                    let headers = String::from_utf8_lossy(&request).to_lowercase();
+                    match step {
+                        0 => {
+                            assert!(headers.starts_with("head "));
+                            socket
+                                .write_all(
+                                    b"HTTP/1.1 200 OK\r\nContent-Length: 12\r\nETag: \"etag-1\"\r\nConnection: close\r\n\r\n",
+                                )
+                                .await
+                                .unwrap();
+                        }
+                        1 => {
+                            assert!(headers.starts_with("get "));
+                            assert!(headers.contains("?acl"));
+                            let body = format!("<Error><Code>{acl_code}</Code></Error>");
+                            socket
+                                .write_all(
+                                    format!(
+                                        "HTTP/1.1 {acl_status}\r\nContent-Length: {}\r\nContent-Type: application/xml\r\nConnection: close\r\n\r\n{body}",
+                                        body.len()
+                                    )
+                                    .as_bytes(),
+                                )
+                                .await
+                                .unwrap();
+                        }
+                        _ => {
+                            assert!(headers.starts_with("put "));
+                            assert!(headers.contains("x-amz-metadata-directive: replace"));
+                            assert!(headers.contains("x-amz-copy-source-if-match: \"etag-1\""));
+                            assert!(!headers.contains("x-amz-grant-"));
+                            let body = r#"<CopyObjectResult><ETag>"etag-1"</ETag><LastModified>2026-09-16T00:00:00Z</LastModified></CopyObjectResult>"#;
+                            socket
+                                .write_all(
+                                    format!(
+                                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Type: application/xml\r\nConnection: close\r\n\r\n{body}",
+                                        body.len()
+                                    )
+                                    .as_bytes(),
+                                )
+                                .await
+                                .unwrap();
+                        }
+                    }
+                }
+            });
+            let volume = StorageVolume {
+                id: uuid::Uuid::new_v4(),
+                connection_id: uuid::Uuid::new_v4(),
+                name: "test".into(),
+                root: VolumeRoot::S3 {
+                    bucket: "test-bucket".into(),
+                    prefix: String::new(),
+                },
+                read_only: false,
+            };
+            let config = S3ConnectionConfig {
+                provider: None,
+                endpoint: Some(endpoint),
+                region: "us-east-1".into(),
+                force_path_style: true,
+            };
+            let credentials = S3Credentials {
+                access_key_id: "test".into(),
+                secret_access_key: "test".into(),
+                session_token: None,
+            };
+            let admin = S3Admin::new(&volume, &config, &credentials).unwrap();
+            let mut metadata = BTreeMap::new();
+            metadata.insert("author".into(), "filo".into());
+            admin
+                .run(
+                    "photo.jpg",
+                    S3Action::SetMetadata {
+                        etag: "\"etag-1\"".into(),
+                        content_type: "image/jpeg".into(),
+                        metadata,
+                    },
+                )
+                .await
+                .unwrap();
             server.await.unwrap();
         }
     }

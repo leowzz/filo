@@ -364,7 +364,6 @@ async fn lstat_no_symlink(
     sftp: &SftpSession,
     path: &str,
     allow_missing_final: bool,
-    allow_final_symlink: bool,
 ) -> StorageResult<Option<Metadata>> {
     let prefixes = path_prefixes(path);
     for (index, prefix) in prefixes.iter().enumerate() {
@@ -379,7 +378,7 @@ async fn lstat_no_symlink(
             }
             Err(error) => return Err(error),
         };
-        if attrs.is_symlink() && !(allow_final_symlink && index + 1 == prefixes.len()) {
+        if attrs.is_symlink() {
             return Err(denied("SFTP 路径包含符号链接，已拒绝访问"));
         }
         if index + 1 < prefixes.len() && !attrs.is_dir() {
@@ -439,6 +438,20 @@ fn entry_from_metadata(
         content_type: None,
         metadata: serde_json::json!({}),
     })
+}
+
+fn listing_entry_from_metadata(
+    volume_id: Uuid,
+    parent_logical: &str,
+    name: &str,
+    metadata: &Metadata,
+) -> StorageResult<Option<StorageEntry>> {
+    if name == "." || name == ".." {
+        return Ok(None);
+    }
+    validate_name(name)?;
+    let child_logical = child_path(parent_logical, name);
+    entry_from_metadata(volume_id, &child_logical, metadata).map(Some)
 }
 
 fn temporary_path(target: &str) -> String {
@@ -559,7 +572,7 @@ impl SftpBackend {
             _ssh: Mutex::new(ssh),
         });
         let root_path = join_root(&root, "");
-        let root_metadata = lstat_no_symlink(&sftp.sftp, &root_path, false, false)
+        let root_metadata = lstat_no_symlink(&sftp.sftp, &root_path, false)
             .await?
             .ok_or_else(|| StorageError::new(StorageErrorCode::NotFound, "SFTP 根目录不存在"))?;
         if !root_metadata.is_dir() {
@@ -584,7 +597,7 @@ impl SftpBackend {
 
     pub(crate) async fn test_connection(&self) -> StorageResult<()> {
         let root_path = join_root(&self.root, "");
-        let metadata = lstat_no_symlink(&self.connection.sftp, &root_path, false, false)
+        let metadata = lstat_no_symlink(&self.connection.sftp, &root_path, false)
             .await?
             .ok_or_else(|| StorageError::new(StorageErrorCode::NotFound, "SFTP 根目录不存在"))?;
         if metadata.is_dir() {
@@ -621,7 +634,7 @@ impl SftpBackend {
     }
 
     async fn ensure_absent(&self, path: &str) -> StorageResult<()> {
-        if lstat_no_symlink(&self.connection.sftp, path, true, false)
+        if lstat_no_symlink(&self.connection.sftp, path, true)
             .await?
             .is_some()
         {
@@ -684,7 +697,9 @@ impl StorageBackend for SftpBackend {
     async fn list(&self, parent: &StorageLocator) -> StorageResult<Vec<StorageEntry>> {
         let logical = self.logical_path(parent)?;
         let path = self.remote_path(&logical);
-        let metadata = lstat_no_symlink(&self.connection.sftp, &path, false, false)
+        // Validate the parent directory and all of its ancestors once before
+        // iterating entries, avoiding O(N * depth) lstat round-trips.
+        let metadata = lstat_no_symlink(&self.connection.sftp, &path, false)
             .await?
             .ok_or_else(|| StorageError::new(StorageErrorCode::NotFound, "SFTP 目录不存在"))?;
         if !metadata.is_dir() {
@@ -700,19 +715,22 @@ impl StorageBackend for SftpBackend {
             if name == "." || name == ".." {
                 continue;
             }
-            validate_name(&name)?;
-            let child_logical = child_path(&logical, &name);
-            let child_path = self.remote_path(&child_logical);
-            let child_metadata = lstat_no_symlink(&self.connection.sftp, &child_path, false, true)
-                .await?
-                .ok_or_else(|| {
-                    StorageError::new(StorageErrorCode::NotFound, "SFTP 目录项已消失")
-                })?;
-            result.push(entry_from_metadata(
-                self.volume_id,
-                &child_logical,
-                &child_metadata,
-            )?);
+            let child_metadata = entry.metadata();
+            let child_metadata = if child_metadata.permissions.is_some() {
+                child_metadata
+            } else {
+                // Rare servers omit mode bits in SSH_FXP_NAME; fall back to a
+                // single non-following lstat on the child only (ancestors were
+                // already validated above).
+                validate_name(&name)?;
+                let child_path = self.remote_path(&child_path(&logical, &name));
+                timeout_sftp(self.connection.sftp.symlink_metadata(child_path)).await?
+            };
+            if let Some(storage_entry) =
+                listing_entry_from_metadata(self.volume_id, &logical, &name, &child_metadata)?
+            {
+                result.push(storage_entry);
+            }
         }
         Ok(result)
     }
@@ -724,7 +742,7 @@ impl StorageBackend for SftpBackend {
     async fn stat(&self, locator: &StorageLocator) -> StorageResult<StorageEntry> {
         let logical = self.logical_path(locator)?;
         let path = self.remote_path(&logical);
-        let metadata = lstat_no_symlink(&self.connection.sftp, &path, false, false)
+        let metadata = lstat_no_symlink(&self.connection.sftp, &path, false)
             .await?
             .ok_or_else(|| {
                 StorageError::new(StorageErrorCode::NotFound, "SFTP 文件或目录不存在")
@@ -750,7 +768,7 @@ impl StorageBackend for SftpBackend {
         }
         let source_path = self.remote_path(&source_logical);
         let target_path = self.remote_path(&target_logical);
-        let source_metadata = lstat_no_symlink(&self.connection.sftp, &source_path, false, false)
+        let source_metadata = lstat_no_symlink(&self.connection.sftp, &source_path, false)
             .await?
             .ok_or_else(|| StorageError::new(StorageErrorCode::NotFound, "SFTP 源对象不存在"))?;
         if !source_metadata.is_dir() && !source_metadata.is_regular() {
@@ -765,7 +783,7 @@ impl StorageBackend for SftpBackend {
     async fn delete(&self, locator: &StorageLocator) -> StorageResult<()> {
         let logical = self.writable_path(locator)?;
         let path = self.remote_path(&logical);
-        let metadata = lstat_no_symlink(&self.connection.sftp, &path, false, false)
+        let metadata = lstat_no_symlink(&self.connection.sftp, &path, false)
             .await?
             .ok_or_else(|| {
                 StorageError::new(StorageErrorCode::NotFound, "SFTP 文件或目录不存在")
@@ -782,7 +800,7 @@ impl StorageBackend for SftpBackend {
     async fn open_read(&self, locator: &StorageLocator) -> StorageResult<StorageReader> {
         let logical = self.logical_path(locator)?;
         let path = self.remote_path(&logical);
-        let metadata = lstat_no_symlink(&self.connection.sftp, &path, false, false)
+        let metadata = lstat_no_symlink(&self.connection.sftp, &path, false)
             .await?
             .ok_or_else(|| StorageError::new(StorageErrorCode::NotFound, "SFTP 文件不存在"))?;
         if metadata.is_dir() {
@@ -802,7 +820,7 @@ impl StorageBackend for SftpBackend {
         let length = storage_provider_api::read_range_length(entry, &range)?;
         let logical = self.logical_path(&entry.locator)?;
         let path = self.remote_path(&logical);
-        let metadata = lstat_no_symlink(&self.connection.sftp, &path, false, false)
+        let metadata = lstat_no_symlink(&self.connection.sftp, &path, false)
             .await?
             .ok_or_else(|| StorageError::new(StorageErrorCode::NotFound, "SFTP 文件不存在"))?;
         if !metadata.is_regular() {
@@ -913,7 +931,7 @@ impl StagedWrite for SftpStagedWrite {
 
     async fn commit(mut self: Box<Self>) -> StorageResult<()> {
         self.finish_file().await?;
-        if lstat_no_symlink(&self.sftp, &self.temporary, false, false)
+        if lstat_no_symlink(&self.sftp, &self.temporary, false)
             .await?
             .is_none()
         {
@@ -947,7 +965,7 @@ impl StagedWrite for SftpStagedWrite {
 
 impl SftpStagedWrite {
     async fn cleanup_target_check(&mut self) -> StorageResult<()> {
-        match lstat_no_symlink(&self.sftp, &self.target, true, false).await? {
+        match lstat_no_symlink(&self.sftp, &self.target, true).await? {
             Some(_) => {
                 self.cleanup().await;
                 Err(already_exists())
@@ -958,7 +976,7 @@ impl SftpStagedWrite {
 
     async fn publish_replace(&mut self) -> StorageResult<()> {
         let expected = self.expected.as_ref().expect("replace commit");
-        let Some(metadata) = lstat_no_symlink(&self.sftp, &self.target, true, false).await? else {
+        let Some(metadata) = lstat_no_symlink(&self.sftp, &self.target, true).await? else {
             self.cleanup().await;
             return Err(replace_conflict());
         };
@@ -1076,6 +1094,74 @@ mod tests {
         let path = temporary_path("root/folder/file.bin");
         assert!(path.starts_with("root/folder/.filo-transfer-"));
         assert!(!path.contains(".."));
+    }
+
+    #[test]
+    fn listing_entry_uses_dir_metadata_and_identifies_symlinks() {
+        let volume_id = Uuid::new_v4();
+        let file_meta = Metadata {
+            size: Some(4096),
+            permissions: Some(0o100644),
+            mtime: Some(1_700_000_000),
+            ..Metadata::empty()
+        };
+        let dir_meta = Metadata {
+            size: Some(0),
+            permissions: Some(0o040755),
+            mtime: Some(1_700_000_001),
+            ..Metadata::empty()
+        };
+        let symlink_meta = Metadata {
+            size: Some(24),
+            permissions: Some(0o120777),
+            mtime: Some(1_700_000_002),
+            ..Metadata::empty()
+        };
+        let fifo_meta = Metadata {
+            size: Some(0),
+            permissions: Some(0o010644),
+            ..Metadata::empty()
+        };
+
+        assert!(listing_entry_from_metadata(volume_id, "photos", ".", &dir_meta)
+            .unwrap()
+            .is_none());
+        assert!(listing_entry_from_metadata(volume_id, "photos", "..", &dir_meta)
+            .unwrap()
+            .is_none());
+
+        let file = listing_entry_from_metadata(volume_id, "photos", "shot.jpg", &file_meta)
+            .unwrap()
+            .unwrap();
+        assert_eq!(file.kind, StorageEntryKind::File);
+        assert_eq!(file.name, "shot.jpg");
+        assert_eq!(file.locator.logical_path, "photos/shot.jpg");
+        assert_eq!(file.size, Some(4096));
+        assert_eq!(file.etag.as_deref(), Some("4096-1700000000"));
+
+        let dir = listing_entry_from_metadata(volume_id, "", "albums", &dir_meta)
+            .unwrap()
+            .unwrap();
+        assert_eq!(dir.kind, StorageEntryKind::Directory);
+        assert_eq!(dir.locator.logical_path, "albums");
+        assert_eq!(dir.size, None);
+
+        let link = listing_entry_from_metadata(volume_id, "photos", "outside-link", &symlink_meta)
+            .unwrap()
+            .unwrap();
+        assert_eq!(link.kind, StorageEntryKind::Symlink);
+        assert_eq!(link.locator.logical_path, "photos/outside-link");
+        assert_eq!(link.size, None);
+
+        assert_eq!(
+            listing_entry_from_metadata(volume_id, "photos", "pipe", &fifo_meta)
+                .unwrap_err()
+                .code,
+            StorageErrorCode::Unsupported
+        );
+        assert!(
+            listing_entry_from_metadata(volume_id, "photos", "../escape", &file_meta).is_err()
+        );
     }
 
     /// Exercise the provider directly against the disposable asyncssh server

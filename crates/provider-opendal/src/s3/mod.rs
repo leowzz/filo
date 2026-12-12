@@ -7,7 +7,7 @@ use uuid::Uuid;
 mod checksum;
 mod io;
 mod listing;
-use io::{digest, publish, reader};
+use io::{publish, reader};
 
 #[cfg(test)]
 mod tests;
@@ -83,6 +83,53 @@ fn transport_config(config: &S3ConnectionConfig) -> S3ConnectionConfig {
     transport
 }
 
+pub(crate) fn validate_and_build_client(
+    volume: &StorageVolume,
+    config: &S3ConnectionConfig,
+    credentials: &S3Credentials,
+) -> StorageResult<(S3ConnectionConfig, String, String, aws_sdk_s3::Client)> {
+    let config = transport_config(config);
+    let VolumeRoot::S3 { bucket, prefix } = &volume.root else {
+        return Err(invalid("需要 S3 存储空间"));
+    };
+    if bucket.is_empty()
+        || bucket.contains(['/', '\\', ':'])
+        || bucket.chars().any(char::is_whitespace)
+        || config.region.trim().is_empty()
+        || credentials.access_key_id.is_empty()
+        || credentials.secret_access_key.is_empty()
+    {
+        return Err(invalid("请填写有效的 Bucket、Region 和访问凭据"));
+    }
+    let prefix = normalize_path(prefix)?;
+    if let Some(endpoint) = config.endpoint.as_deref().filter(|v| !v.is_empty()) {
+        let url = url::Url::parse(endpoint)
+            .map_err(|_| invalid("Endpoint 必须是完整的 HTTP(S) 地址"))?;
+        if !matches!(url.scheme(), "http" | "https")
+            || url.host_str().is_none()
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || url.query().is_some()
+            || url.fragment().is_some()
+            || url.path() != "/"
+        {
+            return Err(invalid(
+                "Endpoint 仅包含协议、主机及端口，不包含凭据、路径或查询参数",
+            ));
+        }
+    }
+    let client = listing::client(&config, credentials);
+    Ok((config, bucket.clone(), prefix, client))
+}
+
+fn normalize_etag(etag: &str) -> String {
+    etag.trim().trim_matches('"').to_ascii_lowercase()
+}
+
+fn is_single_part_md5_etag(etag: &str) -> bool {
+    etag.len() == 32 && etag.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
 impl OpenDalS3Backend {
     pub fn with_transfer_limits(mut self, limits: Arc<TransferLimits>) -> Self {
         self.limits = limits;
@@ -93,22 +140,10 @@ impl OpenDalS3Backend {
         config: &S3ConnectionConfig,
         credentials: &S3Credentials,
     ) -> StorageResult<Self> {
-        let config = &transport_config(config);
-        let VolumeRoot::S3 { bucket, prefix } = &volume.root else {
-            return Err(invalid("需要 S3 存储空间"));
-        };
-        if bucket.is_empty()
-            || bucket.contains(['/', '\\', ':'])
-            || bucket.chars().any(char::is_whitespace)
-            || config.region.trim().is_empty()
-            || credentials.access_key_id.is_empty()
-            || credentials.secret_access_key.is_empty()
-        {
-            return Err(invalid("请填写有效的 Bucket、Region 和访问凭据"));
-        }
-        let prefix = normalize_path(prefix)?;
+        let (config, bucket, prefix, s3_client) =
+            validate_and_build_client(volume, config, credentials)?;
         let mut builder = S3::default()
-            .bucket(bucket)
+            .bucket(&bucket)
             .root(&prefix)
             .region(&config.region)
             .access_key_id(&credentials.access_key_id)
@@ -116,20 +151,6 @@ impl OpenDalS3Backend {
             .disable_config_load()
             .disable_ec2_metadata();
         if let Some(endpoint) = config.endpoint.as_deref().filter(|v| !v.is_empty()) {
-            let url = url::Url::parse(endpoint)
-                .map_err(|_| invalid("Endpoint 必须是完整的 HTTP(S) 地址"))?;
-            if !matches!(url.scheme(), "http" | "https")
-                || url.host_str().is_none()
-                || !url.username().is_empty()
-                || url.password().is_some()
-                || url.query().is_some()
-                || url.fragment().is_some()
-                || url.path() != "/"
-            {
-                return Err(invalid(
-                    "Endpoint 仅包含协议、主机及端口，不包含凭据、路径或查询参数",
-                ));
-            }
             builder = builder.endpoint(endpoint);
         }
         if !config.force_path_style {
@@ -162,9 +183,32 @@ impl OpenDalS3Backend {
             volume_id: volume.id,
             read_only: volume.read_only,
             operator,
-            s3_client: listing::client(config, credentials),
-            bucket: bucket.clone(),
+            s3_client,
+            bucket,
         })
+    }
+
+    fn full_key(&self, logical: &str) -> String {
+        if self.prefix.is_empty() {
+            logical.to_owned()
+        } else if logical.is_empty() {
+            self.prefix.clone()
+        } else {
+            format!("{}/{logical}", self.prefix)
+        }
+    }
+
+    fn encode_copy_source(&self, key: &str) -> String {
+        let encoded = key
+            .split('/')
+            .map(|segment| {
+                url::form_urlencoded::byte_serialize(segment.as_bytes())
+                    .collect::<String>()
+                    .replace('+', "%20")
+            })
+            .collect::<Vec<_>>()
+            .join("/");
+        format!("{}/{encoded}", self.bucket)
     }
 
     fn path(&self, locator: &StorageLocator, write: bool) -> StorageResult<String> {
@@ -327,16 +371,72 @@ impl StorageBackend for OpenDalS3Backend {
             ));
         }
         self.absent(&to).await?;
-        let original = digest(reader(&self.operator, &from, &self.limits).await?).await?;
-        publish(
-            &self.operator,
-            &from,
-            &to,
-            before.size.unwrap_or(0),
-            &self.limits,
-        )
-        .await?;
-        if digest(reader(&self.operator, &to, &self.limits).await?).await? != original
+        let size = before.size.unwrap_or(0);
+        let from_key = self.full_key(&from);
+        let to_key = self.full_key(&to);
+
+        let copy_etag = if size <= 5 * 1024 * 1024 * 1024 {
+            let mut request = self
+                .s3_client
+                .copy_object()
+                .bucket(&self.bucket)
+                .key(&to_key)
+                .copy_source(self.encode_copy_source(&from_key));
+            if let Some(etag) = before.etag.as_deref() {
+                request = request.copy_source_if_match(etag);
+            }
+            let output = request.send().await.map_err(crate::s3_admin::failure)?;
+            output
+                .copy_object_result()
+                .and_then(|result| result.e_tag())
+                .map(normalize_etag)
+        } else {
+            publish(&self.operator, &from, &to, size, &self.limits).await?;
+            None
+        };
+
+        // Verify the copied object via HEAD metadata (content length + ETag)
+        // instead of downloading the payload twice.
+        let head = self
+            .s3_client
+            .head_object()
+            .bucket(&self.bucket)
+            .key(&to_key)
+            .send()
+            .await
+            .map_err(crate::s3_admin::failure)?;
+        let head_size = head
+            .content_length()
+            .and_then(|length| u64::try_from(length).ok());
+        let head_etag = head.e_tag().map(normalize_etag);
+        let before_etag = before.etag.as_deref().map(normalize_etag);
+        let kms_encrypted = matches!(
+            head.server_side_encryption(),
+            Some(
+                aws_sdk_s3::types::ServerSideEncryption::AwsKms
+                    | aws_sdk_s3::types::ServerSideEncryption::AwsKmsDsse
+            )
+        ) || head.ssekms_key_id().is_some();
+
+        let size_matches = head_size == Some(size);
+        let copy_etag_matches = match (&copy_etag, &head_etag) {
+            (Some(copied), Some(actual)) => copied == actual,
+            _ => true,
+        };
+        let etag_matches = match (&before_etag, &head_etag) {
+            (Some(src), Some(dst))
+                if !kms_encrypted
+                    && size <= 5 * 1024 * 1024 * 1024
+                    && is_single_part_md5_etag(src) =>
+            {
+                src == dst
+            }
+            _ => before_etag.is_none() || head_etag.is_some(),
+        };
+
+        if !size_matches
+            || !copy_etag_matches
+            || !etag_matches
             || self.stat(source).await?.etag != before.etag
         {
             return Err(StorageError::new(
