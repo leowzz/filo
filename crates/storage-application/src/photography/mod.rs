@@ -148,6 +148,7 @@ impl StorageService {
         service.photo_review_workspace = true;
         service.photo_lock = self.photo_review_lock.clone();
         service.photo_sync_lock = self.photo_review_sync_lock.clone();
+        service.photo_catalog_cache = self.photo_review_catalog_cache.clone();
         service
     }
     fn manifest_directory(&self) -> &'static str {
@@ -197,9 +198,25 @@ impl StorageService {
         !self.photo_jobs.lock().await.is_empty()
     }
     pub async fn photo_catalog(&self) -> StorageResult<PhotoCatalog> {
-        self.load_photos().await.map(|(_, catalog)| catalog)
+        if let Some((_, catalog)) = self.photo_catalog_cache.read().await.as_ref() {
+            return Ok(catalog.clone());
+        }
+        self.load_photos_fresh().await.map(|(_, catalog)| catalog)
     }
-    async fn load_photos(&self) -> StorageResult<(i64, PhotoCatalog)> {
+    async fn with_photo_catalog<T>(
+        &self,
+        f: impl FnOnce(&PhotoCatalog) -> StorageResult<T>,
+    ) -> StorageResult<T> {
+        {
+            let guard = self.photo_catalog_cache.read().await;
+            if let Some((_, catalog)) = guard.as_ref() {
+                return f(catalog);
+            }
+        }
+        let (_, catalog) = self.load_photos_fresh().await?;
+        f(&catalog)
+    }
+    async fn load_photos_fresh(&self) -> StorageResult<(i64, PhotoCatalog)> {
         let (revision, document) = if self.photo_review_workspace {
             self.repository.photo_review_catalog().await?
         } else {
@@ -210,27 +227,60 @@ impl StorageService {
         for session in &mut catalog.sessions {
             session.undo.retain(|undo| undo.before != undo.after);
         }
+        *self.photo_catalog_cache.write().await = Some((revision, catalog.clone()));
         Ok((revision, catalog))
     }
-    async fn save_photos(&self, revision: i64, catalog: &PhotoCatalog) -> StorageResult<()> {
-        let mut directory_catalog;
-        let catalog = if self.photo_review_workspace
-            && catalog.sessions.iter().any(|s| s.directory.is_some())
-        {
-            directory_catalog = catalog.clone();
-            self.save_directory_progress(&mut directory_catalog).await?;
-            &directory_catalog
-        } else {
-            catalog
-        };
+    async fn load_photos(&self) -> StorageResult<(i64, PhotoCatalog)> {
+        if let Some((revision, catalog)) = self.photo_catalog_cache.read().await.as_ref() {
+            return Ok((*revision, catalog.clone()));
+        }
+        self.load_photos_fresh().await
+    }
+    async fn save_photos_only(&self, revision: i64, catalog: &PhotoCatalog) -> StorageResult<()> {
         let value = serde_json::to_value(catalog).map_err(|_| invalid("摄影记录无法保存"))?;
-        if self.photo_review_workspace {
+        let result = if self.photo_review_workspace {
             self.repository
                 .save_photo_review_catalog(revision, value)
                 .await
         } else {
             self.repository.save_photo_catalog(revision, value).await
+        };
+        match result {
+            Ok(()) => {
+                *self.photo_catalog_cache.write().await = Some((revision + 1, catalog.clone()));
+                Ok(())
+            }
+            Err(error) => {
+                if error.code == StorageErrorCode::Conflict {
+                    *self.photo_catalog_cache.write().await = None;
+                }
+                Err(error)
+            }
         }
+    }
+    async fn save_photos_for_session(
+        &self,
+        revision: i64,
+        catalog: &PhotoCatalog,
+        session_id: Option<Uuid>,
+    ) -> StorageResult<()> {
+        let needs_directory_progress = self.photo_review_workspace
+            && catalog.sessions.iter().any(|s| {
+                s.directory.is_some() && session_id.is_none_or(|target| s.id == target)
+            });
+        let mut directory_catalog;
+        let catalog = if needs_directory_progress {
+            directory_catalog = catalog.clone();
+            self.save_directory_progress(&mut directory_catalog, session_id)
+                .await?;
+            &directory_catalog
+        } else {
+            catalog
+        };
+        self.save_photos_only(revision, catalog).await
+    }
+    async fn save_photos(&self, revision: i64, catalog: &PhotoCatalog) -> StorageResult<()> {
+        self.save_photos_for_session(revision, catalog, None).await
     }
     /// Resolve each root through the configured storage provider.
     async fn photo_archive_backends(

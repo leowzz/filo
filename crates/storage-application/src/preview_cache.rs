@@ -47,6 +47,8 @@ pub struct PreviewCacheInfo {
     pub directory: String,
 }
 
+const PRUNE_INTERVAL: Duration = Duration::from_secs(300);
+
 #[derive(Clone)]
 pub struct PreviewCache(Arc<Mutex<Cache>>);
 
@@ -60,6 +62,9 @@ struct Cache {
     config: PathBuf,
     settings: PreviewCacheSettings,
     entries: HashMap<String, Entry>,
+    used_bytes: u64,
+    generation: u64,
+    last_prune: Option<SystemTime>,
 }
 
 fn cache_error(_: impl std::fmt::Display) -> StorageError {
@@ -98,55 +103,82 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     Ok(())
 }
 
+fn remove_file_if_exists(path: &Path) -> std::io::Result<()> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+fn remove_files_best_effort(paths: Vec<PathBuf>) {
+    for path in paths {
+        let _ = remove_file_if_exists(&path);
+    }
+}
+
 impl Cache {
-    fn used(&self) -> u64 {
-        self.entries.values().map(|entry| entry.size).sum()
+    fn entry_path(&self, key: &str) -> PathBuf {
+        self.root.join(format!("{key}.cache"))
     }
 
-    fn remove(&mut self, key: &str) -> std::io::Result<()> {
-        match fs::remove_file(self.root.join(format!("{key}.cache"))) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
-        }
-        self.entries.remove(key);
-        Ok(())
-    }
-
-    fn prune(&mut self, now: SystemTime, limit: u64) -> std::io::Result<()> {
+    fn is_expired(&self, entry: &Entry, now: SystemTime) -> bool {
         let age = Duration::from_secs(u64::from(self.settings.max_age_days) * 86400);
+        now.duration_since(entry.accessed).unwrap_or_default() >= age
+    }
+
+    fn remove_entry(&mut self, key: &str) -> Option<PathBuf> {
+        let removed = self.entries.remove(key)?;
+        self.used_bytes = self.used_bytes.saturating_sub(removed.size);
+        Some(self.entry_path(key))
+    }
+
+    fn should_prune(&self, now: SystemTime) -> bool {
+        self.used_bytes > self.settings.max_bytes
+            || self
+                .last_prune
+                .is_none_or(|last| now.duration_since(last).unwrap_or_default() >= PRUNE_INTERVAL)
+    }
+
+    /// Updates only the in-memory index and returns paths to delete outside the lock.
+    fn plan_prune(&mut self, now: SystemTime, limit: u64, keep: Option<&str>) -> Vec<PathBuf> {
+        let mut victims = Vec::new();
         let expired: Vec<_> = self
             .entries
             .iter()
-            .filter(|(_, entry)| now.duration_since(entry.accessed).unwrap_or_default() >= age)
+            .filter(|(key, entry)| keep != Some(key.as_str()) && self.is_expired(entry, now))
             .map(|(key, _)| key.clone())
             .collect();
         for key in expired {
-            self.remove(&key)?;
+            if let Some(path) = self.remove_entry(&key) {
+                victims.push(path);
+            }
         }
-        let mut used = self.used();
-        if used > limit {
+        if self.used_bytes > limit {
             let mut oldest: Vec<_> = self
                 .entries
                 .iter()
-                .map(|(key, entry)| (entry.accessed, key.clone(), entry.size))
+                .filter(|(key, _)| keep != Some(key.as_str()))
+                .map(|(key, entry)| (entry.accessed, key.clone()))
                 .collect();
             oldest.sort_unstable();
-            for (_, key, size) in oldest {
-                if used <= limit {
+            for (_, key) in oldest {
+                if self.used_bytes <= limit {
                     break;
                 }
-                self.remove(&key)?;
-                used -= size;
+                if let Some(path) = self.remove_entry(&key) {
+                    victims.push(path);
+                }
             }
         }
-        Ok(())
+        self.last_prune = Some(now);
+        victims
     }
 
     fn info(&self) -> PreviewCacheInfo {
         PreviewCacheInfo {
             settings: self.settings,
-            used_bytes: self.used(),
+            used_bytes: self.used_bytes,
             directory: self.root.to_string_lossy().into_owned(),
         }
     }
@@ -171,6 +203,9 @@ impl PreviewCache {
                 config,
                 settings,
                 entries: HashMap::new(),
+                used_bytes: 0,
+                generation: 0,
+                last_prune: None,
             };
             for entry in fs::read_dir(&cache.root).map_err(cache_error)? {
                 let entry = entry.map_err(cache_error)?;
@@ -188,17 +223,20 @@ impl PreviewCache {
                 if !metadata.is_file() {
                     continue;
                 }
+                let size = metadata.len();
+                cache.used_bytes += size;
                 cache.entries.insert(
                     key.into(),
                     Entry {
-                        size: metadata.len(),
+                        size,
                         accessed: metadata.modified().map_err(cache_error)?,
                     },
                 );
             }
-            cache
-                .prune(SystemTime::now(), settings.max_bytes)
-                .map_err(cache_error)?;
+            let victims = cache.plan_prune(SystemTime::now(), settings.max_bytes, None);
+            for path in victims {
+                remove_file_if_exists(&path).map_err(cache_error)?;
+            }
             Ok(Self(Arc::new(Mutex::new(cache))))
         })
         .await
@@ -209,30 +247,52 @@ impl PreviewCache {
         let cache = self.clone();
         let key = key.to_owned();
         tokio::task::spawn_blocking(move || {
-            let mut cache = cache.0.lock().ok()?;
             let now = SystemTime::now();
-            let limit = cache.settings.max_bytes;
-            cache.prune(now, limit).ok()?;
-            if !cache.entries.contains_key(&key) {
-                return None;
-            }
-            let path = cache.root.join(format!("{key}.cache"));
+            let (path, prev_accessed, victims) = {
+                let mut guard = cache.0.lock().ok()?;
+                let Some(entry) = guard.entries.get(&key) else {
+                    return None;
+                };
+                if guard.is_expired(entry, now) {
+                    let expired_path = guard.remove_entry(&key);
+                    drop(guard);
+                    if let Some(path) = expired_path {
+                        let _ = remove_file_if_exists(&path);
+                    }
+                    return None;
+                }
+                let prev_accessed = entry.accessed;
+                let path = guard.entry_path(&key);
+                if let Some(entry) = guard.entries.get_mut(&key) {
+                    entry.accessed = now;
+                }
+                let victims = if guard.should_prune(now) {
+                    let limit = guard.settings.max_bytes;
+                    guard.plan_prune(now, limit, Some(&key))
+                } else {
+                    Vec::new()
+                };
+                (path, prev_accessed, victims)
+            };
+            remove_files_best_effort(victims);
+
             let value = fs::read(&path)
                 .ok()
-                .and_then(|bytes| serde_json::from_slice(&bytes).ok());
+                .and_then(|bytes| serde_json::from_slice::<T>(&bytes).ok());
             if value.is_none() {
-                let _ = cache.remove(&key);
+                if let Ok(mut guard) = cache.0.lock() {
+                    guard.remove_entry(&key);
+                }
+                let _ = remove_file_if_exists(&path);
                 return None;
             }
-            // mtime records LRU access across restarts; the expiry is sliding.
-            // Windows requires a writable handle to update file timestamps.
-            fs::File::options()
-                .write(true)
-                .open(path)
-                .ok()?
-                .set_modified(now)
-                .ok()?;
-            cache.entries.get_mut(&key)?.accessed = now;
+            // mtime records LRU access across restarts; update outside the lock
+            // and avoid churning disk timestamps on sub-second repeat reads.
+            if now.duration_since(prev_accessed).unwrap_or_default() >= Duration::from_secs(1) {
+                if let Ok(file) = fs::File::options().write(true).open(&path) {
+                    let _ = file.set_modified(now);
+                }
+            }
             value
         })
         .await
@@ -245,24 +305,47 @@ impl PreviewCache {
         // Cache I/O is best effort. Source preview failures still propagate normally.
         let _ = tokio::task::spawn_blocking(move || -> std::io::Result<()> {
             let bytes = serde_json::to_vec(&value)?;
-            let mut cache = cache
-                .0
-                .lock()
-                .map_err(|_| std::io::Error::other("cache lock"))?;
-            if bytes.len() as u64 > cache.settings.max_bytes {
-                return Ok(());
-            }
-            cache.remove(&key)?;
-            let available = cache.settings.max_bytes - bytes.len() as u64;
-            cache.prune(SystemTime::now(), available)?;
-            atomic_write(&cache.root.join(format!("{key}.cache")), &bytes)?;
-            cache.entries.insert(
-                key,
-                Entry {
-                    size: bytes.len() as u64,
-                    accessed: SystemTime::now(),
-                },
-            );
+            let size = bytes.len() as u64;
+            let (path, generation) = {
+                let guard = cache
+                    .0
+                    .lock()
+                    .map_err(|_| std::io::Error::other("cache lock"))?;
+                if size > guard.settings.max_bytes {
+                    return Ok(());
+                }
+                (guard.entry_path(&key), guard.generation)
+            };
+            atomic_write(&path, &bytes)?;
+            let now = SystemTime::now();
+            let victims = {
+                let mut guard = cache
+                    .0
+                    .lock()
+                    .map_err(|_| std::io::Error::other("cache lock"))?;
+                if guard.generation != generation || size > guard.settings.max_bytes {
+                    drop(guard);
+                    let _ = remove_file_if_exists(&path);
+                    return Ok(());
+                }
+                if let Some(old) = guard.entries.insert(
+                    key.clone(),
+                    Entry {
+                        size,
+                        accessed: now,
+                    },
+                ) {
+                    guard.used_bytes = guard.used_bytes.saturating_sub(old.size);
+                }
+                guard.used_bytes += size;
+                if guard.should_prune(now) {
+                    let limit = guard.settings.max_bytes;
+                    guard.plan_prune(now, limit, Some(&key))
+                } else {
+                    Vec::new()
+                }
+            };
+            remove_files_best_effort(victims);
             Ok(())
         })
         .await;
@@ -271,10 +354,16 @@ impl PreviewCache {
     pub async fn info(&self) -> StorageResult<PreviewCacheInfo> {
         let cache = self.clone();
         tokio::task::spawn_blocking(move || {
-            let mut cache = cache.0.lock().map_err(cache_error)?;
-            let limit = cache.settings.max_bytes;
-            cache.prune(SystemTime::now(), limit).map_err(cache_error)?;
-            Ok(cache.info())
+            let (victims, info) = {
+                let mut guard = cache.0.lock().map_err(cache_error)?;
+                let limit = guard.settings.max_bytes;
+                let victims = guard.plan_prune(SystemTime::now(), limit, None);
+                (victims, guard.info())
+            };
+            for path in victims {
+                remove_file_if_exists(&path).map_err(cache_error)?;
+            }
+            Ok(info)
         })
         .await
         .map_err(cache_error)?
@@ -287,17 +376,23 @@ impl PreviewCache {
         settings.validate()?;
         let cache = self.clone();
         tokio::task::spawn_blocking(move || {
-            let mut cache = cache.0.lock().map_err(cache_error)?;
-            atomic_write(
-                &cache.config,
-                &serde_json::to_vec(&settings).map_err(cache_error)?,
-            )
-            .map_err(cache_error)?;
-            cache.settings = settings;
-            cache
-                .prune(SystemTime::now(), settings.max_bytes)
-                .map_err(cache_error)?;
-            Ok(cache.info())
+            let serialized = serde_json::to_vec(&settings).map_err(cache_error)?;
+            let config_path = {
+                let guard = cache.0.lock().map_err(cache_error)?;
+                guard.config.clone()
+            };
+            atomic_write(&config_path, &serialized).map_err(cache_error)?;
+            let (victims, info) = {
+                let mut guard = cache.0.lock().map_err(cache_error)?;
+                guard.settings = settings;
+                guard.generation += 1;
+                let victims = guard.plan_prune(SystemTime::now(), settings.max_bytes, None);
+                (victims, guard.info())
+            };
+            for path in victims {
+                remove_file_if_exists(&path).map_err(cache_error)?;
+            }
+            Ok(info)
         })
         .await
         .map_err(cache_error)?
@@ -306,12 +401,22 @@ impl PreviewCache {
     pub async fn clear(&self) -> StorageResult<PreviewCacheInfo> {
         let cache = self.clone();
         tokio::task::spawn_blocking(move || {
-            let mut cache = cache.0.lock().map_err(cache_error)?;
-            let keys: Vec<_> = cache.entries.keys().cloned().collect();
-            for key in keys {
-                cache.remove(&key).map_err(cache_error)?;
+            let (victims, info) = {
+                let mut guard = cache.0.lock().map_err(cache_error)?;
+                let root = guard.root.clone();
+                let victims: Vec<PathBuf> = guard
+                    .entries
+                    .drain()
+                    .map(|(key, _)| root.join(format!("{key}.cache")))
+                    .collect();
+                guard.used_bytes = 0;
+                guard.generation += 1;
+                (victims, guard.info())
+            };
+            for path in victims {
+                remove_file_if_exists(&path).map_err(cache_error)?;
             }
-            Ok(cache.info())
+            Ok(info)
         })
         .await
         .map_err(cache_error)?

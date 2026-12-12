@@ -145,9 +145,9 @@ impl StorageService {
             .read(async { Ok(self.photo_lock.lock().await) })
             .await?;
         let _mutation = scan
-            .read(async { Ok(self.mutation_lock.read().await) })
+            .read(async { Ok(self.read_volumes(vec![jpg.volume_id, raw.volume_id]).await) })
             .await?;
-        let (db_revision, mut catalog) = scan.read(self.load_photos()).await?;
+        let (db_revision, mut catalog) = scan.read(self.load_photos_fresh()).await?;
         let volumes = scan.read(self.repository.list_volumes()).await?;
         for root in [&jpg, &raw] {
             let volume = volumes
@@ -568,7 +568,8 @@ impl StorageService {
         catalog.sessions.push(session.clone());
         scan.check()?;
         scan.progress(PhotoReviewStage::Saving, found, total, Some(total), "");
-        self.save_photos(db_revision, &catalog).await?;
+        self.save_photos_for_session(db_revision, &catalog, Some(session.id))
+            .await?;
         let saved = self.photo_catalog().await?;
         Ok(saved.sessions[session_index(&saved, session.id)?].clone())
     }

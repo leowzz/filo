@@ -222,16 +222,21 @@ impl StorageService {
         if let Some(id) = id {
             drop(self.idle_volume(id).await?);
         }
-        let _guard = self.mutation_lock.write().await;
+        // Perform validation and network connectivity test outside any volume write lock.
+        let (volume, credentials) = self.prepare_s3(id, &input).await?;
+        provider_opendal::S3Admin::new(&volume, &input.config, &credentials)?
+            .test_connection()
+            .await?;
+        let _guard = if let Some(id) = id {
+            Some(self.write_volume(id).await)
+        } else {
+            None
+        };
         let _transfers = if let Some(id) = id {
             Some(self.idle_volume(id).await?)
         } else {
             None
         };
-        let (volume, credentials) = self.prepare_s3(id, &input).await?;
-        provider_opendal::S3Admin::new(&volume, &input.config, &credentials)?
-            .test_connection()
-            .await?;
         let old_reference = if id.is_some() {
             self.connection(volume.connection_id).await?.credential_ref
         } else {
@@ -254,6 +259,7 @@ impl StorageService {
             let _ = self.delete_credentials(reference).await;
             return Err(error);
         }
+        self.invalidate_backend(volume.id).await;
         self.nef_previews.lock().await.invalidate_volume(volume.id);
         if let Some(old) = old_reference {
             let _ = self.delete_credentials(old).await;
@@ -261,6 +267,7 @@ impl StorageService {
         Ok(volume)
     }
     pub(super) async fn remove_storage_configuration(&self, id: Uuid) -> StorageResult<()> {
+        self.invalidate_backend(id).await;
         self.nef_previews.lock().await.invalidate_volume(id);
         let volume = self
             .repository
@@ -285,9 +292,12 @@ impl StorageService {
                 }
                 return Err(error);
             }
+            self.volume_locks.lock().await.remove(&id);
             Ok(())
         } else {
-            self.repository.remove_local(id).await
+            self.repository.remove_local(id).await?;
+            self.volume_locks.lock().await.remove(&id);
+            Ok(())
         }
     }
 

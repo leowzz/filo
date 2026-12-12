@@ -82,9 +82,8 @@ impl StorageService {
                 version_id: None,
             })
             .await?;
-        // Adding a root does not change existing volumes. Keep removals/edits
-        // exclusive, but do not wait for unrelated remote directory reads.
-        let _guard = self.mutation_lock.read().await;
+        // Adding a root does not change existing volumes, so no per-volume
+        // write lock is required; only serialize local registration itself.
         let _registration = self.local_registration_lock.lock().await;
         self.repository.add_local(&root, read_only).await
     }
@@ -98,7 +97,7 @@ impl StorageService {
         selected_root: Option<PathBuf>,
     ) -> StorageResult<StorageVolume> {
         drop(self.idle_volume(id).await?);
-        let _guard = self.mutation_lock.write().await;
+        let _guard = self.write_volume(id).await;
         let _transfers = self.idle_volume(id).await?;
         let name = name.trim();
         if name.is_empty() || name.chars().count() > 100 || name.chars().any(char::is_control) {
@@ -137,6 +136,7 @@ impl StorageService {
                 .await?;
         }
         self.repository.update_local(&volume).await?;
+        self.invalidate_backend(volume.id).await;
         self.nef_previews.lock().await.invalidate_volume(volume.id);
         Ok(volume)
     }
@@ -153,7 +153,7 @@ impl StorageService {
             ));
         }
         drop(self.idle_volume(volume_id).await?);
-        let _guard = self.mutation_lock.write().await;
+        let _guard = self.write_volume(volume_id).await;
         let _transfers = self.idle_volume(volume_id).await?;
         self.remove_storage_configuration(volume_id).await
     }

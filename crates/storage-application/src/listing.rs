@@ -71,7 +71,7 @@ impl StorageService {
         }
         let limit = limit.clamp(1, 500);
         // Revalidate authority even for cached pages (removed or re-rooted connections).
-        let _guard = self.mutation_lock.read().await;
+        let _guard = self.read_volume(parent.volume_id).await;
         let backend = self.backend(parent.volume_id).await?;
         if options.sort == EntrySort::Provider && options.search.is_empty() {
             return self
@@ -171,7 +171,7 @@ impl StorageService {
                 }
                 transaction.commit().await.map_err(failure)?;
             }
-            let order = order(&options.sort);
+            let order = order(&options.sort, options.sort_dir);
             sqlx::query(&format!("CREATE INDEX page_order ON entries ({order})"))
                 .execute(&mut connection)
                 .await
@@ -201,7 +201,7 @@ impl StorageService {
         };
         let rows = sqlx::query(&format!(
             "SELECT value FROM entries ORDER BY {} LIMIT ? OFFSET ?",
-            order(&options.sort)
+            order(&options.sort, options.sort_dir)
         ))
         .bind(limit as i64)
         .bind(offset as i64)
@@ -222,11 +222,26 @@ impl StorageService {
     }
 }
 
-fn order(sort: &EntrySort) -> &'static str {
-    match sort {
-        EntrySort::Provider | EntrySort::Name => "directory DESC, name ASC, path ASC",
-        EntrySort::Size => "directory DESC, size DESC, name ASC, path ASC",
-        EntrySort::Modified => "directory DESC, modified DESC, name ASC, path ASC",
+fn order(sort: &EntrySort, sort_dir: Option<SortDirection>) -> &'static str {
+    match (sort, sort_dir) {
+        (EntrySort::Provider | EntrySort::Name, None | Some(SortDirection::Asc)) => {
+            "directory DESC, name ASC, path ASC"
+        }
+        (EntrySort::Provider | EntrySort::Name, Some(SortDirection::Desc)) => {
+            "directory DESC, name DESC, path DESC"
+        }
+        (EntrySort::Size, Some(SortDirection::Asc)) => {
+            "directory DESC, size ASC, name ASC, path ASC"
+        }
+        (EntrySort::Size, None | Some(SortDirection::Desc)) => {
+            "directory DESC, size DESC, name ASC, path ASC"
+        }
+        (EntrySort::Modified, Some(SortDirection::Asc)) => {
+            "directory DESC, modified ASC, name ASC, path ASC"
+        }
+        (EntrySort::Modified, None | Some(SortDirection::Desc)) => {
+            "directory DESC, modified DESC, name ASC, path ASC"
+        }
     }
 }
 
@@ -362,5 +377,117 @@ mod tests {
             .list_entries_page(parent, options, first.next_cursor, 200)
             .await
             .is_err());
+    }
+
+    #[tokio::test]
+    async fn bidirectional_sorting_respects_direction_while_keeping_folders_first() {
+        let files = tempfile::tempdir().unwrap();
+        let database = tempfile::tempdir().unwrap();
+        std::fs::create_dir(files.path().join("alpha-dir")).unwrap();
+        std::fs::create_dir(files.path().join("zeta-dir")).unwrap();
+        std::fs::write(files.path().join("b.txt"), vec![0u8; 100]).unwrap();
+        std::fs::write(files.path().join("a.txt"), vec![0u8; 300]).unwrap();
+        std::fs::write(files.path().join("c.txt"), vec![0u8; 200]).unwrap();
+
+        let service = StorageService::new(
+            Repository::open(&database.path().join("test.sqlite"))
+                .await
+                .unwrap(),
+        );
+        let volume = service
+            .add_selected_directory(files.path().into(), true)
+            .await
+            .unwrap();
+        let parent = StorageLocator {
+            volume_id: volume.id,
+            logical_path: String::new(),
+            version_id: None,
+        };
+
+        // Backward-compatible JSON without sort_dir deserializes with sort_dir = None.
+        let legacy: ListOptions = serde_json::from_value(serde_json::json!({
+            "search": "",
+            "show_hidden": false,
+            "folders_only": false,
+            "sort": "name"
+        }))
+        .unwrap();
+        assert_eq!(legacy.sort_dir, None);
+
+        let names = |page: EntryPage| -> Vec<String> {
+            page.entries.into_iter().map(|e| e.name).collect()
+        };
+
+        let name_asc = service
+            .list_entries_page(
+                parent.clone(),
+                ListOptions {
+                    sort: EntrySort::Name,
+                    sort_dir: Some(SortDirection::Asc),
+                    ..ListOptions::default()
+                },
+                None,
+                50,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            names(name_asc),
+            vec!["alpha-dir", "zeta-dir", "a.txt", "b.txt", "c.txt"]
+        );
+
+        let name_desc = service
+            .list_entries_page(
+                parent.clone(),
+                ListOptions {
+                    sort: EntrySort::Name,
+                    sort_dir: Some(SortDirection::Desc),
+                    ..ListOptions::default()
+                },
+                None,
+                50,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            names(name_desc),
+            vec!["zeta-dir", "alpha-dir", "c.txt", "b.txt", "a.txt"]
+        );
+
+        let size_asc = service
+            .list_entries_page(
+                parent.clone(),
+                ListOptions {
+                    sort: EntrySort::Size,
+                    sort_dir: Some(SortDirection::Asc),
+                    ..ListOptions::default()
+                },
+                None,
+                50,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            names(size_asc),
+            vec!["alpha-dir", "zeta-dir", "b.txt", "c.txt", "a.txt"]
+        );
+
+        let size_desc = service
+            .list_entries_page(
+                parent.clone(),
+                ListOptions {
+                    sort: EntrySort::Size,
+                    sort_dir: Some(SortDirection::Desc),
+                    ..ListOptions::default()
+                },
+                None,
+                50,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            names(size_desc),
+            vec!["alpha-dir", "zeta-dir", "a.txt", "c.txt", "b.txt"]
+        );
     }
 }

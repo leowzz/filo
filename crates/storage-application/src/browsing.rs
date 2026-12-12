@@ -129,7 +129,7 @@ impl StorageService {
         } else {
             &self.preview_slots
         };
-        let _guard = self.mutation_lock.read().await;
+        let _guard = self.read_volume(locator.volume_id).await;
         let backend = self.backend(locator.volume_id).await?;
         let entry = backend.stat(&locator).await?;
         if entry.kind != StorageEntryKind::File {
@@ -281,7 +281,7 @@ impl StorageService {
         Ok(preview)
     }
     pub async fn directory_stamp(&self, parent: StorageLocator) -> StorageResult<String> {
-        let _guard = self.mutation_lock.read().await;
+        let _guard = self.read_volume(parent.volume_id).await;
         let backend = self.backend(parent.volume_id).await?;
         let mut reader = backend.open_listing(&parent).await?;
         // Order independent fingerprint: providers need not enumerate in the same order.
@@ -359,15 +359,18 @@ impl StorageService {
         id: Uuid,
         cancel: bool,
     ) -> StorageResult<ContentSearch> {
-        let tasks = self.searches.lock().await;
-        let task = tasks
-            .get(&id)
-            .ok_or_else(|| error("搜索已过期，请重新开始"))?;
-        self.backend(task.volume).await?;
+        let (volume, token, state) = {
+            let tasks = self.searches.lock().await;
+            let task = tasks
+                .get(&id)
+                .ok_or_else(|| error("搜索已过期，请重新开始"))?;
+            (task.volume, task.token.clone(), task.state.clone())
+        };
+        self.backend(volume).await?;
         if cancel {
-            task.token.cancel();
+            token.cancel();
         }
-        let snapshot = task.state.lock().await.clone();
+        let snapshot = state.lock().await.clone();
         Ok(snapshot)
     }
     async fn search_contents(
@@ -378,7 +381,7 @@ impl StorageService {
         token: &CancellationToken,
         state: &Arc<Mutex<ContentSearch>>,
     ) -> StorageResult<()> {
-        let _guard = self.mutation_lock.read().await;
+        let _guard = self.read_volume(parent.volume_id).await;
         let backend = self.backend(parent.volume_id).await?;
         let mut stack = vec![parent];
         let mut seen = HashSet::new();

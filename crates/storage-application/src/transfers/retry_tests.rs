@@ -179,7 +179,7 @@ async fn retry_is_atomic_and_rechecks_current_permissions() {
         .save_transfer(&job)
         .await
         .unwrap();
-    let guard = fixture.service.mutation_lock.write().await;
+    let guard = fixture.service.write_volume(fixture.source_id).await;
     let (left, right) = tokio::join!(
         fixture
             .service

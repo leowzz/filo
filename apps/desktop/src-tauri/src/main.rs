@@ -5,7 +5,7 @@ use storage_application::{
 };
 use storage_domain::*;
 use storage_repository::Repository;
-use tauri::{Manager, State};
+use tauri::{Emitter, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 
 mod card_copy;
@@ -68,10 +68,35 @@ async fn list_removable_volumes() -> StorageResult<Vec<card_copy::RemovableVolum
 }
 
 async fn copy_local_directory(
+    app: tauri::AppHandle,
+    manager: State<'_, card_copy::CardCopyManager>,
     source: String,
     destination: String,
+    conflict_policy: Option<card_copy::CardCopyConflictPolicy>,
+    request_id: Option<String>,
 ) -> StorageResult<card_copy::CopyDirectoryResult> {
-    card_copy::copy_local_directory(source, destination).await
+    let request_id = request_id
+        .filter(|id| !id.trim().is_empty())
+        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    let policy = conflict_policy.unwrap_or_default();
+    card_copy::copy_local_directory(
+        manager.inner(),
+        source,
+        destination,
+        policy,
+        request_id,
+        move |progress| {
+            let _ = app.emit(card_copy::CARD_COPY_PROGRESS_EVENT, progress);
+        },
+    )
+    .await
+}
+
+async fn cancel_card_copy(
+    manager: State<'_, card_copy::CardCopyManager>,
+    request_id: String,
+) -> StorageResult<()> {
+    manager.cancel(&request_id)
 }
 
 async fn save_s3_storage(
@@ -443,6 +468,7 @@ fn main() {
     let result = tauri::Builder::default()
         .manage(reports.clone())
         .manage(dropped_files::DroppedFiles::default())
+        .manage(card_copy::CardCopyManager::default())
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) = event {
                 window
@@ -551,6 +577,7 @@ fn main() {
             save_transfer_settings,
             list_removable_volumes,
             copy_local_directory,
+            cancel_card_copy,
             save_s3_storage,
             test_s3_connection,
             save_remote_storage,

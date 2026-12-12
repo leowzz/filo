@@ -1181,6 +1181,7 @@ async fn directory_review_leaves_other_legacy_folders_untouched_and_can_continue
         .save_photo_review_catalog(revision, serde_json::to_value(catalog).unwrap())
         .await
         .unwrap();
+    review.invalidate_photo_catalog_cache().await;
 
     review
         .photo_mark(a.id, a.photo_ids[0], 1, PhotoFlag::Pick)
@@ -1388,4 +1389,81 @@ async fn changed_source_and_missing_dates_never_produce_false_success() {
             .verified
     );
     assert!(!path.join("raw/2026/2026-10-20/photo.NEF").exists());
+}
+
+#[tokio::test]
+async fn original_upright_jpeg_preview_skips_reencoding_and_isolates_directory_sessions() {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+
+    let dir = tempfile::tempdir().unwrap();
+    let folder_a = dir.path().join("session-a");
+    let folder_b = dir.path().join("session-b");
+    std::fs::create_dir_all(&folder_a).unwrap();
+    std::fs::create_dir_all(&folder_b).unwrap();
+
+    // Encode a JPEG at quality 95 so re-encoding to Q88 would produce different bytes.
+    let img = image::RgbImage::from_fn(64, 48, |x, y| {
+        image::Rgb([(x * 4) as u8, (y * 5) as u8, ((x + y) * 2) as u8])
+    });
+    let mut raw_jpg = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut raw_jpg, 95)
+        .encode_image(&img)
+        .unwrap();
+    std::fs::write(folder_a.join("upright.jpg"), &raw_jpg).unwrap();
+    std::fs::write(folder_b.join("other.jpg"), &raw_jpg).unwrap();
+
+    let repo = Repository::open(&dir.path().join("db.sqlite"))
+        .await
+        .unwrap();
+    let service = StorageService::new(repo);
+    let vol_a = service
+        .add_selected_directory(folder_a.clone(), false)
+        .await
+        .unwrap();
+    let vol_b = service
+        .add_selected_directory(folder_b.clone(), false)
+        .await
+        .unwrap();
+    let review = service.photo_review_workspace();
+    let session_a = review
+        .photo_open_directory_review(StorageLocator {
+            volume_id: vol_a.id,
+            logical_path: String::new(),
+            version_id: None,
+        })
+        .await
+        .unwrap();
+    let _session_b = review
+        .photo_open_directory_review(StorageLocator {
+            volume_id: vol_b.id,
+            logical_path: String::new(),
+            version_id: None,
+        })
+        .await
+        .unwrap();
+
+    // Original preview of an upright JPEG must return exact source JPEG bytes without re-encoding.
+    let preview = review
+        .photo_preview(session_a.photo_ids[0], true, false, false)
+        .await
+        .unwrap();
+    assert_eq!(preview.mime, "image/jpeg");
+    assert_eq!((preview.width, preview.height), (64, 48));
+    assert_eq!(
+        STANDARD.decode(&preview.content).unwrap(),
+        raw_jpg,
+        "original preview of upright JPEG must pass raw JPEG bytes through untouched"
+    );
+
+    // Removing session B's volume (simulating an offline NAS/drive) must NOT break marking in session A.
+    service.remove_local_storage(vol_b.id, true).await.unwrap();
+    let marked = review
+        .photo_mark(session_a.id, session_a.photo_ids[0], 4, PhotoFlag::Pick)
+        .await
+        .unwrap();
+    assert_eq!(marked.rating, 4);
+    assert_eq!(marked.flag, PhotoFlag::Pick);
+    let undone = review.photo_undo(session_a.id).await.unwrap().unwrap();
+    assert_eq!(undone.rating, 0);
+    assert_eq!(undone.flag, PhotoFlag::None);
 }

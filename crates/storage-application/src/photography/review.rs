@@ -14,14 +14,13 @@ impl StorageService {
             return Err(invalid("星级范围为 0–5"));
         }
         let _guard = self.photo_lock.lock().await;
-        let _mutation = self.mutation_lock.read().await;
         let (revision, mut catalog) = self.load_photos().await?;
         let index = session_index(&catalog, session_id)?;
         if !catalog.sessions[index].photo_ids.contains(&photo_id) {
             return Err(invalid("照片不属于此批次"));
         }
-        let archive = catalog.sessions[index]
-            .directory
+        let directory_root = catalog.sessions[index].directory.clone();
+        let archive = directory_root
             .as_ref()
             .map(|_| archive_for(&catalog, catalog.sessions[index].archive_id).cloned())
             .transpose()?;
@@ -54,7 +53,13 @@ impl StorageService {
         session.position.current = Some(photo_id);
         touch(&mut catalog, photo_id);
         if let Some(archive) = archive {
-            self.save_directory_progress(&mut catalog).await?;
+            let mut lock_ids = vec![archive.jpg.volume_id, archive.raw.volume_id];
+            if let Some(root) = &directory_root {
+                lock_ids.push(root.volume_id);
+            }
+            let _mutation = self.read_volumes(lock_ids).await;
+            self.save_directory_progress(&mut catalog, Some(session_id))
+                .await?;
             result.xmp_hash = catalog
                 .photos
                 .iter()
@@ -69,20 +74,19 @@ impl StorageService {
                 .find(|p| p.id == photo_id)
                 .unwrap() = result.clone();
         }
-        self.save_photos(revision, &catalog).await?;
+        self.save_photos_only(revision, &catalog).await?;
         Ok(result)
     }
 
     pub async fn photo_undo(&self, session_id: Uuid) -> StorageResult<Option<Photo>> {
         let _guard = self.photo_lock.lock().await;
-        let _mutation = self.mutation_lock.read().await;
         let (revision, mut catalog) = self.load_photos().await?;
         let index = session_index(&catalog, session_id)?;
         let Some(undo) = catalog.sessions[index].undo.pop() else {
             return Ok(None);
         };
-        let archive = catalog.sessions[index]
-            .directory
+        let directory_root = catalog.sessions[index].directory.clone();
+        let archive = directory_root
             .as_ref()
             .map(|_| archive_for(&catalog, catalog.sessions[index].archive_id).cloned())
             .transpose()?;
@@ -101,7 +105,13 @@ impl StorageService {
         catalog.sessions[index].position.current = Some(photo.id);
         touch(&mut catalog, result.id);
         if let Some(archive) = archive {
-            self.save_directory_progress(&mut catalog).await?;
+            let mut lock_ids = vec![archive.jpg.volume_id, archive.raw.volume_id];
+            if let Some(root) = &directory_root {
+                lock_ids.push(root.volume_id);
+            }
+            let _mutation = self.read_volumes(lock_ids).await;
+            self.save_directory_progress(&mut catalog, Some(session_id))
+                .await?;
             result.xmp_hash = catalog
                 .photos
                 .iter()
@@ -116,7 +126,7 @@ impl StorageService {
                 .find(|p| p.id == result.id)
                 .unwrap() = result.clone();
         }
-        self.save_photos(revision, &catalog).await?;
+        self.save_photos_only(revision, &catalog).await?;
         Ok(Some(result))
     }
 
@@ -126,7 +136,6 @@ impl StorageService {
         mut position: PhotoReviewPosition,
     ) -> StorageResult<()> {
         let _guard = self.photo_lock.lock().await;
-        let _mutation = self.mutation_lock.read().await;
         let (revision, mut catalog) = self.load_photos().await?;
         let index = session_index(&catalog, session_id)?;
         if position
@@ -141,25 +150,40 @@ impl StorageService {
         position.minimum_rating = position.minimum_rating.min(5);
         catalog.sessions[index].position = position;
         catalog.sessions[index].revision += 1;
-        self.save_photos(revision, &catalog).await
+        let _mutation = if let Some(root) = &catalog.sessions[index].directory {
+            Some(self.read_volume(root.volume_id).await)
+        } else {
+            None
+        };
+        self.save_photos_for_session(revision, &catalog, Some(session_id))
+            .await
     }
 
     pub async fn photo_focus(&self, photo_id: Uuid) -> StorageResult<Option<PhotoFocus>> {
-        let catalog = self.photo_catalog().await?;
-        let photo = catalog
-            .photos
-            .iter()
-            .find(|p| p.id == photo_id)
-            .ok_or_else(|| invalid("未找到照片"))?;
-        let Some(file) = photo.files.iter().find(|f| {
-            f.kind == PhotoFileKind::Raw
-                && (self.photo_review_workspace || f.verified)
-                && f.path.to_ascii_lowercase().ends_with(".nef")
-        }) else {
+        let target = self
+            .with_photo_catalog(|catalog| {
+                let photo = catalog
+                    .photos
+                    .iter()
+                    .find(|p| p.id == photo_id)
+                    .ok_or_else(|| invalid("未找到照片"))?;
+                let Some(file) = photo.files.iter().find(|f| {
+                    f.kind == PhotoFileKind::Raw
+                        && (self.photo_review_workspace || f.verified)
+                        && f.path.to_ascii_lowercase().ends_with(".nef")
+                }) else {
+                    return Ok(None);
+                };
+                Ok(Some(file_target(
+                    archive_for(catalog, photo.archive_id)?,
+                    file,
+                )?))
+            })
+            .await?;
+        let Some(target) = target else {
             return Ok(None);
         };
-        let _mutation = self.mutation_lock.read().await;
-        let target = file_target(archive_for(&catalog, photo.archive_id)?, file)?;
+        let _mutation = self.read_volume(target.volume_id).await;
         let backend = self.backend(target.volume_id).await?;
         let entry = backend.stat(&target).await?;
         crate::browsing::nef::focus(backend.as_ref(), &entry, &self.nef_previews).await
@@ -172,53 +196,57 @@ impl StorageService {
         thumbnail: bool,
         raw_only: bool,
     ) -> StorageResult<PhotoPreview> {
-        let catalog = self.photo_catalog().await?;
-        let photo = catalog
-            .photos
-            .iter()
-            .find(|p| p.id == photo_id)
-            .ok_or_else(|| invalid("未找到照片"))?;
-        let archive = archive_for(&catalog, photo.archive_id)?;
-        let file = photo
-            .files
-            .iter()
-            .find(|f| {
-                !raw_only
-                    && f.kind == PhotoFileKind::Jpg
-                    && (self.photo_review_workspace || f.verified)
+        let (archive, file, fallback_raw) = self
+            .with_photo_catalog(|catalog| {
+                let photo = catalog
+                    .photos
+                    .iter()
+                    .find(|p| p.id == photo_id)
+                    .ok_or_else(|| invalid("未找到照片"))?;
+                let archive = archive_for(catalog, photo.archive_id)?.clone();
+                let raw_file = photo
+                    .files
+                    .iter()
+                    .find(|f| {
+                        f.kind == PhotoFileKind::Raw && (self.photo_review_workspace || f.verified)
+                    })
+                    .cloned();
+                let file = photo
+                    .files
+                    .iter()
+                    .find(|f| {
+                        !raw_only
+                            && f.kind == PhotoFileKind::Jpg
+                            && (self.photo_review_workspace || f.verified)
+                    })
+                    .cloned()
+                    .or_else(|| raw_file.clone())
+                    .ok_or_else(|| {
+                        invalid(if raw_only {
+                            "此照片没有可查看的 RAW 文件"
+                        } else {
+                            "照片尚未归档，请先完成导入"
+                        })
+                    })?;
+                Ok((archive, file, raw_file))
             })
-            .or_else(|| {
-                photo.files.iter().find(|f| {
-                    f.kind == PhotoFileKind::Raw && (self.photo_review_workspace || f.verified)
-                })
-            })
-            .ok_or_else(|| {
-                invalid(if raw_only {
-                    "此照片没有可查看的 RAW 文件"
-                } else {
-                    "照片尚未归档，请先完成导入"
-                })
-            })?;
+            .await?;
         let slots = if thumbnail {
             &self.thumbnail_slots
         } else {
             &self.preview_slots
         };
-        let _mutation = self.mutation_lock.read().await;
-        let target = file_target(archive, file)?;
+        let _mutation = self
+            .read_volumes(vec![archive.jpg.volume_id, archive.raw.volume_id])
+            .await;
+        let target = file_target(&archive, &file)?;
         let backend = self.backend(target.volume_id).await?;
         let file = if thumbnail && backend.is_remote() {
-            photo
-                .files
-                .iter()
-                .find(|f| {
-                    f.kind == PhotoFileKind::Raw && (self.photo_review_workspace || f.verified)
-                })
-                .unwrap_or(file)
+            fallback_raw.unwrap_or(file)
         } else {
             file
         };
-        let target = file_target(archive, file)?;
+        let target = file_target(&archive, &file)?;
         let backend = if backend.volume_id() == target.volume_id {
             backend
         } else {
@@ -281,9 +309,10 @@ impl StorageService {
             (bytes, image::metadata::Orientation::NoTransforms)
         };
         let preview = tokio::task::spawn_blocking(move || {
-            let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
+            let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes.as_slice()))
                 .with_guessed_format()
                 .map_err(|_| invalid("无法识别照片预览"))?;
+            let format = reader.format();
             let mut limits = image::Limits::default();
             limits.max_alloc = Some(512 * 1024 * 1024);
             limits.max_image_width = Some(24000);
@@ -292,11 +321,32 @@ impl StorageService {
             let mut decoder = reader
                 .into_decoder()
                 .map_err(|_| invalid("照片预览损坏或过大"))?;
+            let decoded_orientation = decoder
+                .orientation()
+                .unwrap_or(image::metadata::Orientation::NoTransforms);
             let orientation = if embedded {
                 orientation
             } else {
-                decoder.orientation().unwrap_or(orientation)
+                decoded_orientation
             };
+            // Fast path: when requesting original pixels of an already-upright JPEG,
+            // return the raw JPEG bytes directly without decoding or re-encoding to Q88.
+            if original
+                && !thumbnail
+                && format == Some(image::ImageFormat::Jpeg)
+                && orientation == image::metadata::Orientation::NoTransforms
+                && decoded_orientation == image::metadata::Orientation::NoTransforms
+            {
+                let (width, height) = decoder.dimensions();
+                drop(decoder);
+                return Ok(PhotoPreview {
+                    mime: "image/jpeg".into(),
+                    content: STANDARD.encode(bytes),
+                    width,
+                    height,
+                    embedded,
+                });
+            }
             let mut image = image::DynamicImage::from_decoder(decoder)
                 .map_err(|_| invalid("无法解码照片预览"))?;
             image.apply_orientation(orientation);

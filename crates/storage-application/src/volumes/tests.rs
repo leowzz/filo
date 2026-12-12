@@ -9,8 +9,8 @@ async fn selecting_directory_does_not_wait_for_browsing_or_duplicate_roots() {
         .await
         .unwrap();
     let service = StorageService::new(repo);
-    // Directory queries hold this read guard while waiting for a remote server.
-    let _browsing = service.mutation_lock.read().await;
+    // Directory queries hold a volume read guard while waiting for a remote server.
+    let _browsing = service.read_volume(Uuid::new_v4()).await;
     let (first, second) = tokio::time::timeout(std::time::Duration::from_secs(2), async {
         tokio::join!(
             service.add_selected_directory(directory.path().to_path_buf(), true),
@@ -274,4 +274,87 @@ async fn service_requires_confirmation_and_registered_volume() {
         .await
         .unwrap();
     assert!(!directory.path().join("existing.txt").exists());
+}
+
+#[tokio::test]
+async fn backend_cache_reuses_instance_and_invalidates_on_edit_and_remove() {
+    let dir_a = tempfile::tempdir().unwrap();
+    let dir_b = tempfile::tempdir().unwrap();
+    let database = tempfile::tempdir().unwrap();
+    let repo = Repository::open(&database.path().join("test.sqlite"))
+        .await
+        .unwrap();
+    let service = StorageService::new(repo);
+    let volume = service
+        .add_selected_directory(dir_a.path().to_path_buf(), false)
+        .await
+        .unwrap();
+
+    let first = service.backend(volume.id).await.unwrap();
+    let second = service.backend(volume.id).await.unwrap();
+    assert!(
+        std::sync::Arc::ptr_eq(&first, &second),
+        "repeated requests for an unchanged volume must reuse the cached backend"
+    );
+
+    service
+        .update_local_storage(
+            volume.id,
+            "updated".into(),
+            true,
+            Some(dir_b.path().to_path_buf()),
+        )
+        .await
+        .unwrap();
+    let third = service.backend(volume.id).await.unwrap();
+    assert!(
+        !std::sync::Arc::ptr_eq(&first, &third),
+        "editing a volume must invalidate and rebuild its cached backend"
+    );
+    assert!(!third.capabilities().write);
+
+    service.remove_local_storage(volume.id, true).await.unwrap();
+    assert_eq!(
+        service.backend(volume.id).await.err().unwrap().code,
+        StorageErrorCode::NotFound
+    );
+}
+
+#[tokio::test]
+async fn per_volume_locks_do_not_starve_unrelated_volumes() {
+    let dir_a = tempfile::tempdir().unwrap();
+    let dir_b = tempfile::tempdir().unwrap();
+    let database = tempfile::tempdir().unwrap();
+    let repo = Repository::open(&database.path().join("test.sqlite"))
+        .await
+        .unwrap();
+    let service = StorageService::new(repo);
+    let vol_a = service
+        .add_selected_directory(dir_a.path().to_path_buf(), false)
+        .await
+        .unwrap();
+    let vol_b = service
+        .add_selected_directory(dir_b.path().to_path_buf(), false)
+        .await
+        .unwrap();
+
+    let _write_a = service.write_volume(vol_a.id).await;
+    let parent_b = StorageLocator {
+        volume_id: vol_b.id,
+        logical_path: String::new(),
+        version_id: None,
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(1), async {
+        service
+            .create_directory(parent_b.clone(), "folder".into())
+            .await
+            .unwrap();
+        let page = service
+            .list_entries_page(parent_b, ListOptions::default(), None, 50)
+            .await
+            .unwrap();
+        assert_eq!(page.total, 1);
+    })
+    .await
+    .expect("holding write lock on volume A must never block operations on volume B");
 }

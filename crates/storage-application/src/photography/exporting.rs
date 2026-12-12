@@ -9,7 +9,6 @@ impl StorageService {
         observer: Arc<dyn Fn(PhotoProgress) + Send + Sync>,
     ) -> StorageResult<PhotoExport> {
         let _sync = self.photo_sync_lock.lock().await;
-        let _mutation = self.mutation_lock.read().await;
         if destination.version_id.is_some() {
             return Err(invalid("请选择当前导出目录"));
         }
@@ -20,6 +19,9 @@ impl StorageService {
         let catalog = self.photo_catalog().await?;
         let session = &catalog.sessions[session_index(&catalog, session_id)?];
         let archive = archive_for(&catalog, session.archive_id)?;
+        let _mutation = self
+            .read_volumes(vec![archive.raw.volume_id, destination.volume_id])
+            .await;
         let files: Vec<_> = catalog
             .photos
             .iter()
@@ -99,7 +101,12 @@ impl StorageService {
         let index = session_index(&catalog, session_id)?;
         catalog.sessions[index].last_export = Some(result.clone());
         catalog.sessions[index].revision += 1;
-        self.save_photos(revision, &catalog)
+        let _dir_guard = if let Some(root) = &catalog.sessions[index].directory {
+            Some(self.read_volume(root.volume_id).await)
+        } else {
+            None
+        };
+        self.save_photos_for_session(revision, &catalog, Some(session_id))
             .await
             .map_err(|error| {
                 StorageError::new(

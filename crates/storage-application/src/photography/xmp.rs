@@ -313,11 +313,15 @@ impl StorageService {
     pub async fn photo_prepare_lrc(&self, session_id: Uuid) -> StorageResult<PhotoHandoff> {
         let _sync = self.photo_sync_lock.lock().await;
         let _guard = self.photo_lock.lock().await;
-        let _mutation = self.mutation_lock.read().await;
         let (mut revision, mut catalog) = self.load_photos().await?;
         let index = session_index(&catalog, session_id)?;
         let ids = catalog.sessions[index].photo_ids.clone();
         let archive = archive_for(&catalog, catalog.sessions[index].archive_id)?.clone();
+        let mut lock_ids = vec![archive.raw.volume_id];
+        if let Some(root) = &catalog.sessions[index].directory {
+            lock_ids.push(root.volume_id);
+        }
+        let _mutation = self.read_volumes(lock_ids).await;
         let backend = self.backend(archive.raw.volume_id).await?;
         let mut result = PhotoHandoff {
             directories: vec![],
@@ -392,7 +396,8 @@ impl StorageService {
                     catalog.photos[pi].xmp_hash = Some(bytes_hash(&bytes));
                     catalog.photos[pi].xmp_synced_revision = Some(photo.revision);
                     touch(&mut catalog, photo.id);
-                    self.save_photos(revision, &catalog).await?;
+                    self.save_photos_for_session(revision, &catalog, Some(session_id))
+                        .await?;
                     revision += 1;
                 }
                 let parent = raw_target
@@ -421,7 +426,8 @@ impl StorageService {
         catalog.sessions[index].handed_off =
             result.failures.is_empty() && !result.directories.is_empty();
         catalog.sessions[index].revision += 1;
-        self.save_photos(revision, &catalog).await?;
+        self.save_photos_for_session(revision, &catalog, Some(session_id))
+            .await?;
         Ok(result)
     }
 

@@ -420,3 +420,47 @@ fn reset_can_initialize_a_fresh_store_without_a_prior_read() {
     first.set("a", &value("a")).unwrap();
     assert_eq!(first.get("a").unwrap().access_key_id, "a");
 }
+
+#[test]
+fn credential_cache_serves_repeated_reads_and_clears_on_lock_write_and_reset() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = store(&dir);
+    store.set("a", &value("a")).unwrap();
+    store
+        .configure(CredentialMode::Master, Some("correct password"), None)
+        .unwrap();
+
+    // First read populates cache; second read hits cache without error.
+    assert_eq!(store.get("a").unwrap().secret_access_key, "secret-a");
+    let v1 = store.cache_version();
+    assert!(store.session.lock().unwrap().cached_credentials.is_some());
+    assert_eq!(store.get("a").unwrap().secret_access_key, "secret-a");
+    assert_eq!(store.cache_version(), v1);
+
+    // Writing clears cache and advances cache_version.
+    store.set("b", &value("b")).unwrap();
+    assert!(store.session.lock().unwrap().cached_credentials.is_none());
+    let v2 = store.cache_version();
+    assert!(v2 > v1);
+    assert_eq!(store.get("b").unwrap().secret_access_key, "secret-b");
+    assert!(store.session.lock().unwrap().cached_credentials.is_some());
+
+    // Locking clears decrypted cache and key immediately.
+    store.lock_vault().unwrap();
+    assert!(store.session.lock().unwrap().cached_credentials.is_none());
+    assert!(store.cache_version() > v2);
+    assert_eq!(
+        store.get("a").err().unwrap().code,
+        StorageErrorCode::CredentialsLocked
+    );
+
+    // Unlocking + resetting clears cache and drops credentials.
+    store.unlock("correct password").unwrap();
+    assert_eq!(store.get("a").unwrap().secret_access_key, "secret-a");
+    store.reset(true).unwrap();
+    assert!(store.session.lock().unwrap().cached_credentials.is_none());
+    assert_eq!(
+        store.get("a").err().unwrap().code,
+        StorageErrorCode::CredentialsRequired
+    );
+}

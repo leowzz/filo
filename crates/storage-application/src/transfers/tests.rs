@@ -949,7 +949,7 @@ async fn source_changed_during_verification_is_never_removed() {
 async fn queued_cancel_and_permission_recheck() {
     let fixture = Fixture::new().await;
     let request = fixture.job(TransferKind::Copy);
-    let guard = fixture.service.mutation_lock.write().await;
+    let guard = fixture.service.write_volume(fixture.source_id).await;
     let job = fixture
         .service
         .start_transfer(
@@ -1573,7 +1573,7 @@ async fn download_to_directory_reserves_names_without_overwriting_or_granting_si
         version_id: None,
     };
     // Keep transfers queued so name reservation is tested before any file exists.
-    let guard = fixture.service.mutation_lock.write().await;
+    let guard = fixture.service.write_volume(fixture.source_id).await;
     let (first, second) = tokio::join!(
         fixture.service.download_file_to_directory(
             downloads.path().to_path_buf(),

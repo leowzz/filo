@@ -456,3 +456,43 @@ async fn cached_previews_do_not_wait_for_busy_image_processing_slots() {
     .await
     .expect("disk cache hits must bypass busy preview and thumbnail generation slots");
 }
+
+#[tokio::test]
+async fn concurrent_gets_and_puts_preserve_integrity_without_deadlock() {
+    let dir = tempfile::tempdir().unwrap();
+    let cache = open(&dir).await;
+    cache
+        .configure(PreviewCacheSettings {
+            max_bytes: 64 * 1024,
+            max_age_days: 30,
+        })
+        .await
+        .unwrap();
+
+    for i in 0..16 {
+        cache
+            .put(id(&format!("seed-{i}")), format!("payload-{i:04}"))
+            .await;
+    }
+
+    let mut handles = Vec::new();
+    for worker in 0..32usize {
+        let cache = cache.clone();
+        handles.push(tokio::spawn(async move {
+            let key = id(&format!("seed-{}", worker % 16));
+            if worker % 3 == 0 {
+                cache
+                    .put(key.clone(), format!("payload-{:04}", worker % 16))
+                    .await;
+            }
+            if let Some(value) = cache.get::<String>(&key).await {
+                assert_eq!(value, format!("payload-{:04}", worker % 16));
+            }
+        }));
+    }
+    for handle in handles {
+        handle.await.unwrap();
+    }
+    let info = cache.info().await.unwrap();
+    assert!(info.used_bytes > 0 && info.used_bytes <= 64 * 1024);
+}

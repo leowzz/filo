@@ -316,6 +316,7 @@ impl StorageService {
         let mut buffer = vec![0; BUFFER_SIZE];
         let mut hash = Sha256::new();
         let mut last_report = Instant::now();
+        let mut last_persist = Instant::now();
         let limits = self.transfer_limits().await?;
         loop {
             let chunk =
@@ -328,12 +329,13 @@ impl StorageService {
             hash.update(&buffer[..count]);
             job.bytes_transferred += count as u64;
             if last_report.elapsed() >= Duration::from_millis(150) {
-                if expected_digest.is_none() {
-                    self.report(job, observer).await?;
-                } else {
-                    observer(job.clone());
-                }
+                let persist =
+                    expected_digest.is_none() && last_persist.elapsed() >= Duration::from_secs(2);
+                self.report_progress(job, observer, persist).await?;
                 last_report = Instant::now();
+                if persist {
+                    last_persist = Instant::now();
+                }
             }
         }
         drop(reader);

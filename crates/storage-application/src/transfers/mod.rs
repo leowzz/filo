@@ -164,8 +164,19 @@ impl StorageService {
         job: &mut TransferJob,
         observer: &TransferObserver,
     ) -> StorageResult<()> {
+        self.report_progress(job, observer, true).await
+    }
+
+    pub(super) async fn report_progress(
+        &self,
+        job: &mut TransferJob,
+        observer: &TransferObserver,
+        persist: bool,
+    ) -> StorageResult<()> {
         job.updated_at = chrono::Utc::now().to_rfc3339();
-        self.repository.save_transfer(job).await?;
+        if persist {
+            self.repository.save_transfer(job).await?;
+        }
         observer(job.clone());
         Ok(())
     }
@@ -207,7 +218,9 @@ impl StorageService {
         // execution owns its commit boundary and reports the actual outcome.
         let result = crate::catch_panic(async {
             let prepare = async {
-                let guard = self.mutation_lock.read().await;
+                let guards = self
+                    .read_volumes(vec![job.source.volume_id, job.destination.volume_id])
+                    .await;
                 if resume {
                     self.restore_transfer_local_backend(&job.source).await?;
                     self.restore_transfer_local_backend(&job.destination)
@@ -236,7 +249,7 @@ impl StorageService {
                         scheduler::Access::new(destination.as_ref(), &reserved_destination, true),
                     ])
                     .await;
-                Ok::<_, StorageError>((guard, permit))
+                Ok::<_, StorageError>((guards, permit))
             };
             let prepared = tokio::select! {
                 biased;

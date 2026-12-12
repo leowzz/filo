@@ -63,7 +63,13 @@ impl StorageService {
             }
         }
         let _guard = self.photo_lock.lock().await;
-        let _mutation = self.mutation_lock.read().await;
+        let _mutation = self
+            .read_volumes(vec![
+                input.source.volume_id,
+                input.jpg.volume_id,
+                input.raw.volume_id,
+            ])
+            .await;
         let (revision, mut catalog) = self.load_photos().await?;
         // Only mounted filesystem roots are supported by the first-release workflow.
         let volumes = self.repository.list_volumes().await?;

@@ -229,6 +229,14 @@ pub enum EntrySort {
     Modified,
 }
 
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SortDirection {
+    #[default]
+    Asc,
+    Desc,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct ListOptions {
@@ -236,6 +244,8 @@ pub struct ListOptions {
     pub show_hidden: bool,
     pub folders_only: bool,
     pub sort: EntrySort,
+    #[serde(default)]
+    pub sort_dir: Option<SortDirection>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

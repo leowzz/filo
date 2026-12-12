@@ -61,6 +61,10 @@ pub trait CredentialStore: Send + Sync {
     fn get(&self, reference: &str) -> StorageResult<S3Credentials>;
     fn set(&self, reference: &str, credentials: &S3Credentials) -> StorageResult<()>;
     fn delete(&self, reference: &str) -> StorageResult<()>;
+    /// Monotonic version that advances whenever credentials or vault lock state change.
+    fn cache_version(&self) -> u64 {
+        0
+    }
 }
 
 /// Desktop startup supplies its application data path explicitly. This default
@@ -93,5 +97,8 @@ impl CredentialStore for SystemCredentialStore {
     }
     fn delete(&self, reference: &str) -> StorageResult<()> {
         system().delete(reference)
+    }
+    fn cache_version(&self) -> u64 {
+        system().cache_version()
     }
 }

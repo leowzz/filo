@@ -6,7 +6,17 @@ use chacha20poly1305::{
     aead::{rand_core::RngCore, Aead, AeadCore, KeyInit, OsRng, Payload},
     XChaCha20Poly1305, XNonce,
 };
-use std::{collections::BTreeMap, fs::OpenOptions, io::Write, path::PathBuf, sync::Mutex};
+use std::{
+    collections::BTreeMap,
+    fs::OpenOptions,
+    io::Write,
+    path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Mutex,
+    },
+    time::SystemTime,
+};
 use storage_domain::*;
 use zeroize::Zeroizing;
 
@@ -62,16 +72,53 @@ impl Document {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum FileStamp {
+    Missing,
+    Present {
+        modified: Option<SystemTime>,
+        len: u64,
+        #[cfg(unix)]
+        ino: u64,
+    },
+}
+
+fn read_stamp(path: &Path) -> std::io::Result<FileStamp> {
+    match std::fs::metadata(path) {
+        Ok(meta) => Ok(FileStamp::Present {
+            modified: meta.modified().ok(),
+            len: meta.len(),
+            #[cfg(unix)]
+            ino: {
+                use std::os::unix::fs::MetadataExt;
+                meta.ino()
+            },
+        }),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(FileStamp::Missing),
+        Err(error) => Err(error),
+    }
+}
+
 #[derive(Default)]
 struct Session {
     generation: String,
     key: Option<Key>,
     credentials: Credentials,
+    cached_stamp: Option<FileStamp>,
+    cached_credentials: Option<Credentials>,
+}
+
+impl Session {
+    fn clear_cache(&mut self) {
+        self.cached_stamp = None;
+        self.cached_credentials = None;
+    }
 }
 
 pub struct FileCredentialStore {
     path: Option<PathBuf>,
     session: Mutex<Session>,
+    version: AtomicU64,
 }
 
 fn invalid(message: &str) -> StorageError {
@@ -111,7 +158,21 @@ impl FileCredentialStore {
         Self {
             path,
             session: Mutex::new(Session::default()),
+            version: AtomicU64::new(1),
         }
+    }
+
+    fn bump_version(&self) -> u64 {
+        self.version.fetch_add(1, Ordering::AcqRel) + 1
+    }
+
+    pub fn lock_vault(&self) -> StorageResult<()> {
+        let mut session = self.session.lock().map_err(io_error)?;
+        session.key = None;
+        session.credentials.clear();
+        session.clear_cache();
+        self.bump_version();
+        Ok(())
     }
 
     fn lock(&self) -> StorageResult<std::fs::File> {
@@ -132,13 +193,21 @@ impl FileCredentialStore {
         Ok(lock)
     }
 
-    // All reads and read-modify-writes share the same process and file locks.
-    // Re-read the file each time: a second process can rotate its password.
+    // All writes and cache misses share the same process and file locks.
+    // Re-read the file when its stamp changes or on writes: a second process can rotate its password.
     fn access<T>(
         &self,
         action: impl FnOnce(&mut Session, Document) -> StorageResult<T>,
     ) -> StorageResult<T> {
         let mut session = self.session.lock().map_err(io_error)?;
+        self.access_locked(&mut session, action)
+    }
+
+    fn access_locked<T>(
+        &self,
+        session: &mut Session,
+        action: impl FnOnce(&mut Session, Document) -> StorageResult<T>,
+    ) -> StorageResult<T> {
         let _lock = self.lock()?;
         let path = self.path.as_ref().ok_or_else(|| io_error("missing path"))?;
         let document = match std::fs::read(path) {
@@ -161,8 +230,9 @@ impl FileCredentialStore {
                 generation: document.generation.clone(),
                 ..Session::default()
             };
+            self.bump_version();
         }
-        action(&mut session, document)
+        action(session, document)
     }
 
     fn status_for(session: &Session, document: &Document) -> CredentialStatus {
@@ -266,6 +336,7 @@ impl FileCredentialStore {
     pub fn unlock(&self, password: &str) -> StorageResult<CredentialStatus> {
         self.access(|session, document| {
             *session = Self::password_session(&document, password)?;
+            self.bump_version();
             Ok(Self::status_for(session, &document))
         })
     }
@@ -312,6 +383,7 @@ impl FileCredentialStore {
             };
             document.generation = uuid::Uuid::new_v4().to_string();
             Self::encode(&mut document, &credentials, key.as_ref())?;
+            session.clear_cache();
             self.write(&document)?;
             *session = Session {
                 generation: document.generation.clone(),
@@ -321,7 +393,10 @@ impl FileCredentialStore {
                 } else {
                     Credentials::new()
                 },
+                cached_stamp: None,
+                cached_credentials: None,
             };
+            self.bump_version();
             Ok(Self::status_for(session, &document))
         })
     }
@@ -341,11 +416,13 @@ impl FileCredentialStore {
                 data: STANDARD.encode(b"{}"),
             },
         };
+        session.clear_cache();
         self.write(&document)?;
         *session = Session {
             generation: document.generation.clone(),
             ..Session::default()
         };
+        self.bump_version();
         Ok(Self::status_for(&session, &document))
     }
 
@@ -372,29 +449,50 @@ impl FileCredentialStore {
             let count = credentials.len() - before;
             document.legacy_imported = document.mode() != CredentialMode::Memory;
             Self::encode(&mut document, &credentials, session.key.as_ref())?;
+            session.clear_cache();
             self.write(&document)?;
             if document.mode() == CredentialMode::Memory {
                 session.credentials = credentials;
             }
+            self.bump_version();
             Ok(count)
         })
     }
 }
 
+fn missing_credential(reference: &str) -> StorageError {
+    let mut error = StorageError::new(
+        StorageErrorCode::CredentialsRequired,
+        "请重新输入此连接的凭据",
+    );
+    error.credential_ref = Some(reference.into());
+    error
+}
+
 impl CredentialStore for FileCredentialStore {
     fn get(&self, reference: &str) -> StorageResult<S3Credentials> {
-        self.access(|session, document| {
-            Self::credentials(session, &document)?
+        let mut session = self.session.lock().map_err(io_error)?;
+        let path = self.path.as_ref().ok_or_else(|| io_error("missing path"))?;
+        let current_stamp = read_stamp(path).map_err(io_error)?;
+        if session.cached_stamp.as_ref() == Some(&current_stamp) {
+            if let Some(cached) = session.cached_credentials.as_ref() {
+                return cached
+                    .get(reference)
+                    .cloned()
+                    .ok_or_else(|| missing_credential(reference));
+            }
+        }
+        let path = path.clone();
+        self.access_locked(&mut session, |session, document| {
+            let credentials = Self::credentials(session, &document)?;
+            let stamp = read_stamp(&path).ok();
+            let result = credentials
                 .get(reference)
                 .cloned()
-                .ok_or_else(|| {
-                    let mut error = StorageError::new(
-                        StorageErrorCode::CredentialsRequired,
-                        "请重新输入此连接的凭据",
-                    );
-                    error.credential_ref = Some(reference.into());
-                    error
-                })
+                .ok_or_else(|| missing_credential(reference));
+            session.cached_stamp = stamp;
+            session.cached_credentials = Some(credentials);
+            result
         })
     }
     fn set(&self, reference: &str, value: &S3Credentials) -> StorageResult<()> {
@@ -402,10 +500,12 @@ impl CredentialStore for FileCredentialStore {
             let mut credentials = Self::credentials(session, &document)?;
             credentials.insert(reference.into(), value.clone());
             Self::encode(&mut document, &credentials, session.key.as_ref())?;
+            session.clear_cache();
             self.write(&document)?;
             if document.mode() == CredentialMode::Memory {
                 session.credentials = credentials;
             }
+            self.bump_version();
             Ok(())
         })
     }
@@ -416,12 +516,27 @@ impl CredentialStore for FileCredentialStore {
                 return Ok(());
             }
             Self::encode(&mut document, &credentials, session.key.as_ref())?;
+            session.clear_cache();
             self.write(&document)?;
             if document.mode() == CredentialMode::Memory {
                 session.credentials = credentials;
             }
+            self.bump_version();
             Ok(())
         })
+    }
+    fn cache_version(&self) -> u64 {
+        if let (Some(path), Ok(mut session)) = (self.path.as_ref(), self.session.lock()) {
+            if let (Some(cached_stamp), Ok(current_stamp)) =
+                (&session.cached_stamp, read_stamp(path))
+            {
+                if *cached_stamp != current_stamp {
+                    session.clear_cache();
+                    return self.bump_version();
+                }
+            }
+        }
+        self.version.load(Ordering::Acquire)
     }
 }
 

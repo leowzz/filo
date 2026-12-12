@@ -9,14 +9,14 @@ use uuid::Uuid;
 
 pub(crate) const MAX_PARALLEL_TRANSFERS: usize = 3;
 
-pub(super) struct Access {
+pub(crate) struct Access {
     namespace: String,
     path: String,
     write: bool,
 }
 
 impl Access {
-    pub(super) fn new(backend: &dyn StorageBackend, locator: &StorageLocator, write: bool) -> Self {
+    pub(crate) fn new(backend: &dyn StorageBackend, locator: &StorageLocator, write: bool) -> Self {
         let (namespace, path) = backend
             .storage_path(locator)
             .unwrap_or_else(|| (locator.volume_id.to_string(), locator.logical_path.clone()));
@@ -47,7 +47,7 @@ pub(crate) struct TransferScheduler {
 }
 
 impl TransferScheduler {
-    pub(super) async fn acquire(self: &Arc<Self>, accesses: Vec<Access>) -> TransferPermit {
+    pub(crate) async fn acquire(self: &Arc<Self>, accesses: Vec<Access>) -> TransferPermit {
         loop {
             let changed = self.changed.notified();
             tokio::pin!(changed);
@@ -73,7 +73,7 @@ impl TransferScheduler {
     }
 }
 
-pub(super) struct TransferPermit {
+pub(crate) struct TransferPermit {
     scheduler: Arc<TransferScheduler>,
     id: Uuid,
 }

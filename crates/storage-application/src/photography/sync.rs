@@ -144,8 +144,12 @@ impl StorageService {
     pub(super) async fn save_directory_progress(
         &self,
         catalog: &mut PhotoCatalog,
+        target_session_id: Option<Uuid>,
     ) -> StorageResult<()> {
         for index in 0..catalog.sessions.len() {
+            if target_session_id.is_some_and(|id| catalog.sessions[index].id != id) {
+                continue;
+            }
             let Some(root) = catalog.sessions[index].directory.clone() else {
                 continue;
             };
@@ -240,7 +244,7 @@ impl StorageService {
             let (revision, mut catalog) = self.load_photos().await?;
             let index = session_index(&catalog, session_id)?;
             catalog.sessions[index].sync_error = Some(error.message.clone());
-            self.save_photos(revision, &catalog).await?;
+            self.save_photos_only(revision, &catalog).await?;
         }
         result
     }
@@ -252,8 +256,11 @@ impl StorageService {
             let _guard = self.photo_lock.lock().await;
             let (revision, catalog) = self.load_photos().await?;
             let session = &catalog.sessions[session_index(&catalog, session_id)?];
-            if session.directory.is_some() {
-                return self.save_photos(revision, &catalog).await;
+            if let Some(root) = &session.directory {
+                let _mutation = self.read_volume(root.volume_id).await;
+                return self
+                    .save_photos_for_session(revision, &catalog, Some(session_id))
+                    .await;
             }
             (
                 manifest(&catalog, session),
@@ -261,8 +268,8 @@ impl StorageService {
                 session.directory.clone(),
             )
         };
-        let _mutation = self.mutation_lock.read().await;
         let root = directory.as_ref().unwrap_or(&archive.raw);
+        let _mutation = self.read_volume(root.volume_id).await;
         let backend = self.backend(root.volume_id).await?;
         let target = child(
             root,
@@ -317,7 +324,7 @@ impl StorageService {
         session.nas_hash = Some(bytes_hash(&bytes));
         session.synced_revision = snapshot.session.revision;
         session.sync_error = None;
-        self.save_photos(revision, &catalog).await
+        self.save_photos_only(revision, &catalog).await
     }
 
     pub async fn photo_restore(
@@ -327,8 +334,8 @@ impl StorageService {
     ) -> StorageResult<usize> {
         let _sync = self.photo_sync_lock.lock().await;
         let _guard = self.photo_lock.lock().await;
-        let _mutation = self.mutation_lock.read().await;
-        let (revision, mut catalog) = self.load_photos().await?;
+        let _mutation = self.read_volumes(vec![jpg.volume_id, raw.volume_id]).await;
+        let (revision, mut catalog) = self.load_photos_fresh().await?;
         let volumes = self.repository.list_volumes().await?;
         for root in [&jpg, &raw] {
             if !volumes.iter().any(|v| {

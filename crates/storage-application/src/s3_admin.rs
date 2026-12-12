@@ -12,12 +12,12 @@ impl StorageService {
             ));
         }
         let _read = if !action.writes() {
-            Some(self.mutation_lock.read().await)
+            Some(self.read_volume(locator.volume_id).await)
         } else {
             None
         };
         let _write = if action.writes() {
-            Some(self.mutation_lock.write().await)
+            Some(self.write_volume(locator.volume_id).await)
         } else {
             None
         };

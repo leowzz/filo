@@ -65,11 +65,15 @@ impl StorageService {
         observer: Arc<dyn Fn(PhotoProgress) + Send + Sync>,
     ) -> StorageResult<PhotoSession> {
         let _guard = self.photo_lock.lock().await;
-        let _mutation = self.mutation_lock.read().await;
         let (mut revision, mut catalog) = self.load_photos().await?;
         let index = session_index(&catalog, session_id)?;
         let session = catalog.sessions[index].clone();
         let archive = archive_for(&catalog, session.archive_id)?.clone();
+        let mut lock_ids = vec![archive.jpg.volume_id, archive.raw.volume_id];
+        if let Some(root) = &session.source {
+            lock_ids.push(root.volume_id);
+        }
+        let _mutation = self.read_volumes(lock_ids).await;
         let (jpg, raw) = self.photo_archive_backends(&archive).await?;
         let source = match &session.source {
             Some(root) => Some(self.backend(root.volume_id).await?),

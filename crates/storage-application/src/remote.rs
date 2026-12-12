@@ -149,16 +149,22 @@ impl StorageService {
         if let Some(id) = id {
             drop(self.idle_volume(id).await?);
         }
-        let _guard = self.mutation_lock.write().await;
+
+        // Never hold a volume write lock across remote network connect/test calls.
+        let (volume, config, credentials) = self.prepare_remote(id, &input).await?;
+        let backend = RemoteBackend::new(&volume, &config, &credentials).await?;
+        backend.test_connection().await?;
+
+        let _guard = if let Some(id) = id {
+            Some(self.write_volume(id).await)
+        } else {
+            None
+        };
         let _transfers = if let Some(id) = id {
             Some(self.idle_volume(id).await?)
         } else {
             None
         };
-
-        let (volume, config, credentials) = self.prepare_remote(id, &input).await?;
-        let backend = RemoteBackend::new(&volume, &config, &credentials).await?;
-        backend.test_connection().await?;
 
         let old_reference = if id.is_some() {
             self.connection(volume.connection_id).await?.credential_ref
@@ -183,6 +189,7 @@ impl StorageService {
             let _ = self.delete_credentials(reference).await;
             return Err(error);
         }
+        self.invalidate_backend(volume.id).await;
         self.nef_previews.lock().await.invalidate_volume(volume.id);
         if let Some(old) = old_reference {
             let _ = self.delete_credentials(old).await;
