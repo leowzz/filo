@@ -1,4 +1,5 @@
 import { LoaderCircle } from "lucide-react";
+import { Button, Progress } from "@/ui";
 import type { useReviewScan } from "./useReviewScan";
 
 export function ReviewScanStatus({
@@ -16,28 +17,53 @@ export function ReviewScanStatus({
         : progress.stage === "pairing"
           ? `正在核对照片 · ${progress.completed} / ${progress.total ?? "…"}`
           : "正在保存审图进度…";
+
+  const hasDeterminate =
+    progress?.stage === "pairing" &&
+    progress.total !== null &&
+    progress.total > 0;
+
   return (
-    <div className="review-scan-status">
-      <LoaderCircle
-        size={18}
-        className="review-scan-spinner"
-        aria-hidden="true"
+    <div className="flex flex-col gap-3 rounded-[var(--radius-md)] border border-default bg-surface px-4 py-3.5 shadow-[var(--shadow-sm)]">
+      <div className="flex items-center justify-between gap-3">
+        <div className="flex min-w-0 items-center gap-2.5">
+          <LoaderCircle
+            size={16}
+            className="shrink-0 animate-spin text-accent"
+            aria-hidden="true"
+          />
+          <span
+            role="status"
+            className="truncate text-[13px] font-medium text-primary tabular-nums"
+          >
+            {scan.cancelling ? "正在取消…" : status}
+          </span>
+        </div>
+        <Button
+          variant="secondary"
+          size="xs"
+          disabled={!scan.canCancel}
+          onClick={() => void scan.cancel()}
+        >
+          取消
+        </Button>
+      </div>
+      <Progress
+        size="sm"
+        indeterminate={!hasDeterminate}
+        value={hasDeterminate ? progress.completed : undefined}
+        max={hasDeterminate ? progress.total ?? 100 : undefined}
       />
-      <span role="status">
-        {scan.cancelling ? "正在取消…" : status}
-      </span>
-      <button
-        className="review-scan-cancel"
-        disabled={!scan.canCancel}
-        onClick={() => void scan.cancel()}
-      >
-        取消
-      </button>
-      {scan.error && (
-        <p className="form-error" role="alert">
+      {progress?.path ? (
+        <p className="truncate font-mono text-[11px] text-muted">
+          {progress.path}
+        </p>
+      ) : null}
+      {scan.error ? (
+        <p className="text-[12px] text-danger" role="alert">
           {scan.error}
         </p>
-      )}
+      ) : null}
     </div>
   );
 }

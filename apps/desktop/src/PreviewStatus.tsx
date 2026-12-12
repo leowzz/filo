@@ -1,4 +1,5 @@
 import { FileWarning, LoaderCircle } from "lucide-react";
+import { Button } from "@/ui";
 
 export function PreviewStatus({
   message,
@@ -10,23 +11,33 @@ export function PreviewStatus({
   onRetry?: () => void;
 }) {
   return (
-    <div className="preview-status" role={error ? "alert" : "status"}>
+    <div
+      role={error ? "alert" : "status"}
+      className="flex min-h-[160px] flex-col items-center justify-center gap-2.5 px-6 py-10 text-center text-secondary"
+    >
       {error ? (
-        <FileWarning size={28} strokeWidth={1.5} aria-hidden="true" />
+        <FileWarning
+          size={26}
+          strokeWidth={1.5}
+          aria-hidden="true"
+          className="text-danger"
+        />
       ) : (
         <LoaderCircle
-          className="spin"
-          size={24}
-          strokeWidth={1.7}
+          size={22}
+          strokeWidth={1.75}
           aria-hidden="true"
+          className="animate-spin text-accent"
         />
       )}
-      <p>{message}</p>
-      {onRetry && (
-        <button className="secondary" onClick={onRetry}>
+      <p className="max-w-[380px] text-[13px] leading-relaxed text-secondary">
+        {message}
+      </p>
+      {onRetry ? (
+        <Button variant="secondary" size="sm" onClick={onRetry}>
           重试
-        </button>
-      )}
+        </Button>
+      ) : null}
     </div>
   );
 }

@@ -21,8 +21,10 @@ export function sortPhotos(photos: Photo[], sort: PhotoSort) {
     );
   });
 }
+
 export const matchesPhoto = (photo: Photo, filter: string, minimum: number) =>
   photo.rating >= minimum && (filter === "all" || photo.flag === filter);
+
 export const isReviewConflict = (error: unknown) =>
   !!error &&
   typeof error === "object" &&
@@ -37,9 +39,12 @@ export type PhotoFeedback = {
   flag: PhotoFlag;
   from: number;
 };
+
 type Mark = { rating: number; flag: PhotoFlag };
+
 export const hasRaw = (photo: Photo) =>
   photo.files.some((f) => f.kind === "raw");
+
 type Dependencies = {
   save: (id: string, mark: Mark) => Promise<Photo>;
   undo: () => Promise<Photo | null>;
@@ -73,6 +78,7 @@ export class PhotoReviewController {
   private queuedMarks = new Map<string, { superseded: boolean }>();
   private saveStarted: number | null = null;
   private saveTimer: ReturnType<typeof setTimeout> | undefined;
+
   constructor(
     photos: Photo[],
     current: string | null,
@@ -88,14 +94,17 @@ export class PhotoReviewController {
       : (photos.find((p) => !rawOnly || hasRaw(p))?.id ?? null);
     for (const photo of photos) this.committed.set(photo.id, photo);
   }
+
   get photo() {
     return this.photos.find(
       (p) => p.id === this.current && (!this.rawOnly || hasRaw(p)),
     );
   }
+
   get hasFailedWrites() {
     return this.failed.size > 0 || this.undoFailed;
   }
+
   setRawOnly(value: boolean) {
     this.rawOnly = value;
     this.select(
@@ -104,10 +113,12 @@ export class PhotoReviewController {
         null,
     );
   }
+
   activate() {
     this.disposed = false;
     this.watchSave();
   }
+
   private watchSave() {
     clearTimeout(this.saveTimer);
     if (this.saveStarted === null || this.disposed) return;
@@ -119,22 +130,27 @@ export class PhotoReviewController {
       Math.max(0, 10_000 - (Date.now() - this.saveStarted)),
     );
   }
+
   private startSave() {
     this.saveStarted = Date.now();
     this.watchSave();
   }
+
   private finishSave() {
     clearTimeout(this.saveTimer);
     this.saveStarted = null;
     this.slowSave = false;
   }
+
   private replace(photo: Photo) {
     this.photos = this.photos.map((p) => (p.id === photo.id ? photo : p));
   }
+
   cancelAdvance() {
     this.navigation++;
     clearTimeout(this.timer);
   }
+
   select(id: string | null) {
     this.cancelAdvance();
     this.current =
@@ -144,11 +160,13 @@ export class PhotoReviewController {
     this.deps.feedback(null);
     this.deps.changed();
   }
+
   step(delta: number, ids: string[]) {
     if (!ids.length) return;
     const index = ids.indexOf(this.current ?? "");
     this.select(ids[Math.max(0, Math.min(ids.length - 1, index + delta))]);
   }
+
   mark(
     mark: Mark,
     advance: boolean,
@@ -171,7 +189,6 @@ export class PhotoReviewController {
       desired.rating !== photo.rating || desired.flag !== photo.flag;
     this.cancelAdvance();
     if (!actualChange) {
-      // Explicit Shift at a rating boundary still advances exactly once.
       if (advance) {
         const id = ++this.sequence;
         const navigation = this.navigation;
@@ -225,7 +242,6 @@ export class PhotoReviewController {
       }
       this.queuedMarks.set(photo.id, queued);
     } else {
-      // Explicit manual edits and undo are ordering barriers.
       this.queuedMarks.clear();
     }
     this.pending++;
@@ -260,7 +276,6 @@ export class PhotoReviewController {
           options ? Math.max(0, options.delayMs - (Date.now() - started)) : 180,
         );
     };
-    // Animate the action while remote writes are still in flight.
     if (options?.background || options?.immediateFeedback) showFeedback();
     if (options?.background) scheduleAdvance();
     this.queue = this.queue.then(async () => {
@@ -301,6 +316,7 @@ export class PhotoReviewController {
       }
     });
   }
+
   undo() {
     clearTimeout(this.timer);
     this.queuedMarks.clear();
@@ -346,9 +362,11 @@ export class PhotoReviewController {
       }
     });
   }
+
   async settle() {
     await this.queue;
   }
+
   dispose() {
     this.disposed = true;
     clearTimeout(this.timer);
@@ -385,7 +403,10 @@ export type PhotoKeyAction =
   | { type: "rating"; value: number; relative: boolean; advance: boolean }
   | { type: "flag"; value: PhotoFlag; advance: boolean }
   | { type: "step"; delta: number }
-  | { type: "undo" | "zoom" | "escape" };
+  | { type: "zoom"; level?: "fit" | "100" | "200" | "cycle" }
+  | { type: "view"; mode: "loupe" | "grid" }
+  | { type: "undo" | "escape" | "toggleExif" | "toggleFocus" | "toggleHelp" };
+
 export function photoKeyAction(
   event: Pick<
     KeyboardEvent,
@@ -394,41 +415,65 @@ export function photoKeyAction(
   autoAdvance: boolean,
 ): PhotoKeyAction | null {
   if (event.altKey) return null;
-  if (
-    (event.metaKey || event.ctrlKey) &&
-    event.key.toLowerCase() === "z" &&
-    !event.shiftKey
-  )
-    return event.repeat ? null : { type: "undo" };
-  if (event.metaKey || event.ctrlKey) return null;
-  if (event.key === "ArrowLeft" || event.key === "ArrowRight")
+
+  const key = event.key.toLowerCase();
+
+  if (event.metaKey || event.ctrlKey) {
+    if (key === "z" && !event.shiftKey) {
+      return event.repeat ? null : { type: "undo" };
+    }
+    if (event.code === "Digit0" || event.code === "Numpad0") {
+      return event.repeat ? null : { type: "zoom", level: "fit" };
+    }
+    if (event.code === "Digit1" || event.code === "Numpad1") {
+      return event.repeat ? null : { type: "zoom", level: "100" };
+    }
+    if (event.code === "Digit2" || event.code === "Numpad2") {
+      return event.repeat ? null : { type: "zoom", level: "200" };
+    }
+    return null;
+  }
+
+  if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
     return { type: "step", delta: event.key === "ArrowLeft" ? -1 : 1 };
+  }
   if (event.repeat) return null;
-  if (event.code === "Space" || event.key === " ") return { type: "zoom" };
+
+  if (event.code === "Space" || event.key === " ") {
+    return { type: "zoom", level: "cycle" };
+  }
   if (event.key === "Escape") return { type: "escape" };
-  if (event.code === "BracketLeft" || event.code === "BracketRight")
+  if (event.key === "?" || (event.code === "Slash" && event.shiftKey)) {
+    return { type: "toggleHelp" };
+  }
+  if (event.code === "BracketLeft" || event.code === "BracketRight") {
     return {
       type: "rating",
       value: event.code === "BracketRight" ? 1 : -1,
       relative: true,
       advance: event.shiftKey,
     };
-  if (/^(Digit|Numpad)[0-5]$/.test(event.code))
+  }
+  if (/^(Digit|Numpad)[0-5]$/.test(event.code)) {
     return {
       type: "rating",
       value: Number(event.code.slice(-1)),
       relative: false,
       advance: autoAdvance || event.shiftKey,
     };
-  const key = event.key.toLowerCase();
-  if (["c", "p", "x", "u"].includes(key))
+  }
+  if (["c", "p", "x", "u"].includes(key)) {
     return {
       type: "flag",
       value:
         key === "c" || key === "p" ? "pick" : key === "x" ? "reject" : "none",
       advance: autoAdvance || event.shiftKey,
     };
-  if (key === "z" || event.code === "Space" || key === " ")
-    return { type: "zoom" };
+  }
+  if (key === "z") return { type: "zoom", level: "cycle" };
+  if (key === "e") return { type: "view", mode: "loupe" };
+  if (key === "g") return { type: "view", mode: "grid" };
+  if (key === "i") return { type: "toggleExif" };
+  if (key === "f") return { type: "toggleFocus" };
   return null;
 }

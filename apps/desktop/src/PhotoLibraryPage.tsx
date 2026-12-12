@@ -1,23 +1,48 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Camera, ChevronRight, FolderOpen } from "lucide-react";
-import { desktop, errorMessage } from "./api";
-import { Modal } from "./components";
+import {
+  Camera,
+  ChevronRight,
+  CloudUpload,
+  Flag,
+  FolderOpen,
+  Play,
+  RefreshCw,
+  Star,
+  X,
+} from "lucide-react";
+import { formatDateTime } from "@/lib/format";
+import { getIpcErrorMessage, isDesktopAvailable } from "@/lib/ipc";
 import {
   pickPhotoDirectory,
   reviewApi,
   type Photo,
   type PhotoCatalog,
   type PhotoDirectory,
+  type PhotoSession,
 } from "./photoApi";
 import { PhotoReview } from "./PhotoReview";
 import { useReviewScan } from "./useReviewScan";
 import { ReviewScanStatus } from "./ReviewScanStatus";
+import {
+  Badge,
+  Button,
+  Checkbox,
+  Dialog,
+  DialogBody,
+  DialogFooter,
+  EmptyState,
+  Progress,
+  SkeletonRows,
+  cn,
+} from "@/ui";
 
 function OpenReviewDialog({
+  open,
   onClose,
   onOpened,
 }: {
+  open: boolean;
   onClose: () => void;
   onOpened: (id: string) => Promise<void>;
 }) {
@@ -27,6 +52,7 @@ function OpenReviewDialog({
   const scan = useReviewScan();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+
   const pick = async () => {
     setPicking(true);
     setError("");
@@ -35,101 +61,152 @@ function OpenReviewDialog({
       if (value) {
         setDirectory(value);
       }
-    } catch (error) {
-      setError(errorMessage(error));
+    } catch (err) {
+      setError(getIpcErrorMessage(err));
     } finally {
       setPicking(false);
     }
   };
+
   return (
-    <Modal
-      title="打开照片目录"
+    <Dialog
+      open={open}
       onClose={busy ? () => void scan.cancel() : onClose}
-      busy={(busy && !scan.canCancel) || !!picking}
-      className="photo-import-dialog"
+      busy={(busy && !scan.canCancel) || picking}
+      size="md"
+      title="打开照片目录"
+      description="选择本地照片目录进行快速初选，审图标记会自动保存在目录的 .filo 文件中。"
     >
-      {busy ? (
-        <ReviewScanStatus scan={scan} />
-      ) : (
-        <>
-          <div className="photo-import-fields">
-            <div className="photo-directory-field">
-              <span>照片目录</span>
+      <DialogBody className="flex flex-col gap-4">
+        {busy ? (
+          <ReviewScanStatus scan={scan} />
+        ) : (
+          <>
+            <div className="flex flex-col gap-1.5">
+              <span className="text-[12px] font-medium text-secondary">
+                照片目录
+              </span>
               <button
-                className="secondary"
-                disabled={busy || !!picking}
+                type="button"
+                disabled={busy || picking}
                 onClick={() => void pick()}
+                className={cn(
+                  "flex w-full cursor-pointer items-center gap-2.5 rounded-[var(--radius-sm)] border border-default bg-surface px-3 py-2 text-left text-[12.5px] transition-colors hover:border-strong hover:bg-hover disabled:pointer-events-none disabled:opacity-50",
+                  directory ? "text-primary" : "text-muted",
+                )}
               >
-                <FolderOpen size={16} />
-                <span>
+                <FolderOpen size={15} className="shrink-0 text-accent" />
+                <span className="min-w-0 flex-1 truncate font-mono text-[12px]">
                   {picking
                     ? "正在选择目录…"
-                    : (directory?.path ?? "选择照片目录")}
+                    : (directory?.path ?? "点击选择包含照片的文件夹…")}
                 </span>
               </button>
             </div>
-            <label className="photo-review-option">
-              <input
-                type="checkbox"
-                checked={rawOnly}
-                disabled={picking}
-                onChange={(e) => setRawOnly(e.target.checked)}
-              />
-              仅查看 RAW
-            </label>
-            {error && (
-              <p className="form-error" role="alert">
+
+            <Checkbox
+              checked={rawOnly}
+              disabled={picking}
+              onCheckedChange={setRawOnly}
+              label="仅查看 RAW 照片"
+              description="忽略无 RAW 配对的 JPG 文件，专注底片筛选。"
+            />
+
+            {error ? (
+              <p
+                className="rounded-[var(--radius-sm)] border border-[var(--danger)]/30 bg-danger-soft px-3 py-2 text-[12px] text-danger"
+                role="alert"
+              >
                 {error}
               </p>
-            )}
-          </div>
-          <div className="modal-actions">
-            <button
-              className="secondary"
-              disabled={busy || !!picking}
-              onClick={onClose}
-            >
-              取消
-            </button>
-            <button
-              className="primary"
-              disabled={busy || !!picking || !directory}
-              onClick={() => {
-                if (!directory) return;
-                setBusy(true);
-                setError("");
-                void scan
-                  .open({
-                    name: "",
-                    jpg: directory.locator,
-                    raw: null,
-                    directory: true,
-                    raw_only: rawOnly,
-                  })
-                  .then(async (s) => {
-                    if (s) await onOpened(s.id);
-                  })
-                  .catch((error) => setError(errorMessage(error)))
-                  .finally(() => setBusy(false));
-              }}
-            >
-              {busy ? "正在读取照片目录…" : "开始审图"}
-            </button>
-          </div>
-        </>
-      )}
-    </Modal>
+            ) : null}
+          </>
+        )}
+      </DialogBody>
+
+      {!busy ? (
+        <DialogFooter>
+          <Button
+            variant="secondary"
+            size="sm"
+            disabled={picking}
+            onClick={onClose}
+          >
+            取消
+          </Button>
+          <Button
+            variant="primary"
+            size="sm"
+            disabled={picking || !directory}
+            onClick={() => {
+              if (!directory) return;
+              setBusy(true);
+              setError("");
+              void scan
+                .open({
+                  name: "",
+                  jpg: directory.locator,
+                  raw: null,
+                  directory: true,
+                  raw_only: rawOnly,
+                })
+                .then(async (session) => {
+                  if (session) await onOpened(session.id);
+                })
+                .catch((err) => setError(getIpcErrorMessage(err)))
+                .finally(() => setBusy(false));
+            }}
+          >
+            开始审图
+          </Button>
+        </DialogFooter>
+      ) : null}
+    </Dialog>
   );
+}
+
+type SessionStats = {
+  total: number;
+  pick: number;
+  reject: number;
+  rated: number;
+  reviewed: number;
+};
+
+function computeSessionStats(
+  session: PhotoSession,
+  photoById: Map<string, Photo>,
+): SessionStats {
+  let pick = 0;
+  let reject = 0;
+  let rated = 0;
+  let reviewed = 0;
+  for (const id of session.photo_ids) {
+    const photo = photoById.get(id);
+    if (!photo) continue;
+    if (photo.flag === "pick") pick += 1;
+    else if (photo.flag === "reject") reject += 1;
+    if (photo.rating >= 3) rated += 1;
+    if (photo.flag !== "none" || photo.rating > 0) reviewed += 1;
+  }
+  return {
+    total: session.photo_ids.length,
+    pick,
+    reject,
+    rated,
+    reviewed,
+  };
 }
 
 export function PhotoLibraryPage() {
   const client = useQueryClient();
-  const key = ["photo-reviews"];
+  const desktopAvailable = isDesktopAvailable();
   const query = useQuery({
-    queryKey: key,
+    queryKey: ["photo-reviews"],
     queryFn: reviewApi.catalog,
     refetchOnWindowFocus: false,
   });
+
   const [selected, setSelected] = useState<string | null>(() =>
     sessionStorage.getItem("filo.review-session"),
   );
@@ -140,25 +217,51 @@ export function PhotoLibraryPage() {
   const [openingReview, setOpeningReview] = useState(false);
   const resumeScan = useReviewScan();
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+
   const session = query.data?.sessions.find((s) => s.id === selected);
-  const directoryReview = !!session?.directory;
-  const photos =
-    query.data?.photos.filter((p) => session?.photo_ids.includes(p.id)) ?? [];
+  const directoryReview = Boolean(session?.directory);
+
+  const photoById = useMemo(() => {
+    const map = new Map<string, Photo>();
+    for (const photo of query.data?.photos ?? []) {
+      map.set(photo.id, photo);
+    }
+    return map;
+  }, [query.data?.photos]);
+
+  const sessionPhotos = useMemo(() => {
+    if (!session) return [];
+    const list: Photo[] = [];
+    for (const id of session.photo_ids) {
+      const photo = photoById.get(id);
+      if (photo) list.push(photo);
+    }
+    return list;
+  }, [session, photoById]);
+
+  const orderedSessions = useMemo(
+    () => (query.data?.sessions ?? []).slice().reverse(),
+    [query.data?.sessions],
+  );
+
   useEffect(() => {
     if (selected) sessionStorage.setItem("filo.review-session", selected);
     else sessionStorage.removeItem("filo.review-session");
   }, [selected]);
+
   useEffect(() => () => clearTimeout(timer.current), []);
+
   const refresh = useCallback(async () => {
     await client.invalidateQueries({ queryKey: ["photo-reviews"] });
   }, [client]);
+
   const sync = useCallback(
     async (id: string, explicit = false) => {
       setSyncing(true);
       try {
         await reviewApi.sync(id);
-      } catch (error) {
-        if (explicit) setError(errorMessage(error));
+      } catch (err) {
+        if (explicit) setError(getIpcErrorMessage(err));
       } finally {
         await refresh();
         setSyncing(false);
@@ -166,6 +269,7 @@ export function PhotoLibraryPage() {
     },
     [refresh],
   );
+
   const scheduleSync = useCallback(() => {
     clearTimeout(timer.current);
     if (directoryReview) {
@@ -174,6 +278,7 @@ export function PhotoLibraryPage() {
     }
     if (selected) timer.current = setTimeout(() => void sync(selected), 1000);
   }, [selected, sync, directoryReview, refresh]);
+
   const saved = useCallback(
     (photo: Photo) => {
       client.setQueryData<PhotoCatalog>(["photo-reviews"], (old) =>
@@ -193,6 +298,7 @@ export function PhotoLibraryPage() {
     },
     [client, scheduleSync],
   );
+
   const startReview = async (target = session) => {
     if (!target || syncing || openingReview) return;
     setSelected(target.id);
@@ -215,52 +321,31 @@ export function PhotoLibraryPage() {
         setSelected(reopened.id);
       }
       setReview(true);
-    } catch (error) {
+    } catch (err) {
       setReview(false);
-      setError(errorMessage(error));
+      setError(getIpcErrorMessage(err));
     } finally {
       setOpeningReview(false);
     }
   };
-  const status = session?.directory
-    ? "进度保存在照片目录的 .filo 中"
-    : syncing
-      ? "正在同步 NAS…"
-      : session?.sync_error
-        ? "NAS 同步失败"
-        : session && session.revision > session.synced_revision
-          ? "NAS 待同步"
-          : "NAS 已同步";
-  if (openingReview)
+
+  if (openingReview) {
     return (
-      <section className="photo-workspace-body">
-        <ReviewScanStatus scan={resumeScan} />
+      <section className="flex h-full items-center justify-center bg-canvas p-6">
+        <div className="w-full max-w-[460px]">
+          <ReviewScanStatus scan={resumeScan} />
+        </div>
       </section>
     );
-  if (review && session)
+  }
+
+  if (review && session) {
     return (
-      <div className="photo-review-shell">
-        {!session.directory && (
-          <div
-            className={`photo-review-syncbar ${session.sync_error ? "error" : ""}`}
-          >
-            <span>
-              {status}
-              {session.sync_error && ` · ${session.sync_error}`}
-            </span>
-            <button
-              disabled={syncing}
-              onClick={() => void sync(session.id, true)}
-            >
-              同步到 NAS
-            </button>
-            {error && <span role="alert">{error}</span>}
-          </div>
-        )}
+      <div className="relative flex h-full w-full flex-col overflow-hidden bg-[var(--studio-canvas)]">
         <PhotoReview
           key={session.id}
           session={session}
-          photos={photos}
+          photos={sessionPhotos}
           onSaved={saved}
           onPositionSaved={scheduleSync}
           onReload={session.directory ? () => startReview(session) : undefined}
@@ -271,88 +356,232 @@ export function PhotoLibraryPage() {
         />
       </div>
     );
+  }
+
   return (
-    <section className="photo-workspace-body">
-      <div className="photo-page-actions">
-        <h2>审图记录</h2>
-        <div className="photo-page-action-spacer" />
-        <button
-          className="primary"
-          disabled={!desktop}
-          onClick={() => setOpen(true)}
-        >
-          <FolderOpen size={16} />
-          打开照片目录
-        </button>
-      </div>
-      {error && (
-        <div className="photo-notice error" role="alert">
-          {error}
-          <button onClick={() => setError("")}>关闭</button>
-        </div>
-      )}
-      {query.isPending ? (
-        <p>正在读取审图记录…</p>
-      ) : query.isError ? (
-        <div className="photo-notice error" role="alert">
-          {errorMessage(query.error)}
-          <button onClick={() => void query.refetch()}>重试</button>
-        </div>
-      ) : query.data?.sessions.length ? (
-        <div className="photo-session-list">
-          {query.data.sessions
-            .slice()
-            .reverse()
-            .map((s) => (
-              <button
-                key={s.id}
-                disabled={syncing || openingReview}
-                onClick={() => void startReview(s)}
-              >
-                <Camera size={22} />
-                <span>
-                  <strong>{s.name}</strong>
-                  <small>{s.photo_ids.length} 张照片</small>
-                </span>
-                <span className="photo-sync-status">
-                  {s.directory
-                    ? "已保存到目录"
-                    : s.sync_error
-                      ? "NAS 同步失败"
-                      : s.revision > s.synced_revision
-                        ? "NAS 待同步"
-                        : "NAS 已同步"}
-                </span>
-                <ChevronRight size={18} />
-              </button>
-            ))}
-        </div>
-      ) : (
-        <div className="photo-empty">
-          <Camera size={42} />
-          <h3>打开照片目录，开始初选</h3>
-          <p>为照片评分，将 3 星及以上 RAW 导出到目录。</p>
-          <button
-            className="primary"
-            disabled={!desktop}
-            onClick={() => setOpen(true)}
+    <section className="flex h-full flex-col overflow-y-auto bg-canvas">
+      <div className="mx-auto flex w-full max-w-[960px] flex-col gap-5 px-6 py-6">
+        {/* Page Header */}
+        <header className="flex flex-wrap items-center justify-between gap-3 border-b border-subtle pb-4">
+          <div className="flex flex-col gap-1">
+            <h1 className="flex items-center gap-2 text-[17px] font-semibold tracking-tight text-primary">
+              <Camera size={18} strokeWidth={1.8} className="text-accent" />
+              <span>摄影库 · 审图工作区</span>
+            </h1>
+            <p className="text-[12.5px] text-secondary">
+              管理照片目录与暗房初选进度，一键继续筛选或导出高星级 RAW 底片。
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            <Button
+              variant="secondary"
+              size="sm"
+              loading={query.isFetching}
+              leadingIcon={<RefreshCw size={14} />}
+              onClick={() => void query.refetch()}
+            >
+              刷新
+            </Button>
+            <Button
+              variant="primary"
+              size="sm"
+              disabled={!desktopAvailable}
+              leadingIcon={<FolderOpen size={14} />}
+              onClick={() => setOpen(true)}
+            >
+              打开照片目录
+            </Button>
+          </div>
+        </header>
+
+        {error ? (
+          <div
+            role="alert"
+            className="flex items-center justify-between gap-3 rounded-[var(--radius-md)] border border-[var(--danger)]/35 bg-danger-soft px-3.5 py-2.5 text-[12.5px] text-danger"
           >
-            打开照片目录
-          </button>
-        </div>
-      )}
-      {open && (
-        <OpenReviewDialog
-          onClose={() => setOpen(false)}
-          onOpened={async (id) => {
-            await refresh();
-            setOpen(false);
-            setSelected(id);
-            setReview(true);
-            void client.invalidateQueries({ queryKey: ["volumes"] });
-          }}
-        />
-      )}
+            <span>{error}</span>
+            <Button variant="ghost" size="xs" onClick={() => setError("")}>
+              关闭
+            </Button>
+          </div>
+        ) : null}
+
+        {/* Content */}
+        {query.isPending ? (
+          <div className="rounded-[var(--radius-md)] border border-default bg-surface p-4">
+            <SkeletonRows rows={4} />
+          </div>
+        ) : query.isError ? (
+          <div className="rounded-[var(--radius-md)] border border-default bg-surface">
+            <EmptyState
+              icon={<Camera size={22} className="text-danger" />}
+              title="无法加载审图记录"
+              description={getIpcErrorMessage(query.error)}
+              action={
+                <Button
+                  variant="primary"
+                  size="sm"
+                  onClick={() => void query.refetch()}
+                >
+                  重试加载
+                </Button>
+              }
+            />
+          </div>
+        ) : orderedSessions.length > 0 ? (
+          <div className="flex flex-col gap-2.5">
+            {orderedSessions.map((item) => {
+              const stats = computeSessionStats(item, photoById);
+              const progressPct =
+                stats.total > 0
+                  ? Math.round((stats.reviewed / stats.total) * 100)
+                  : 0;
+              const syncTone = item.directory
+                ? "neutral"
+                : item.sync_error
+                  ? "danger"
+                  : item.revision > item.synced_revision
+                    ? "warning"
+                    : "success";
+              const syncLabel = item.directory
+                ? "目录 .filo"
+                : item.sync_error
+                  ? "NAS 同步失败"
+                  : item.revision > item.synced_revision
+                    ? "NAS 待同步"
+                    : "NAS 已同步";
+
+              return (
+                <article
+                  key={item.id}
+                  className="group flex flex-col gap-3 rounded-[var(--radius-md)] border border-default bg-surface px-4 py-3.5 transition-[border-color,box-shadow] hover:border-strong hover:shadow-[var(--shadow-sm)]"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex min-w-0 items-center gap-3">
+                      <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[var(--radius-sm)] border border-subtle bg-subtle text-accent">
+                        <Camera size={18} strokeWidth={1.75} />
+                      </div>
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <h2 className="truncate text-[14px] font-semibold text-primary">
+                            {item.name}
+                          </h2>
+                          <Badge tone={syncTone} size="xs" dot>
+                            {syncLabel}
+                          </Badge>
+                          {item.card_name ? (
+                            <Badge tone="neutral" size="xs">
+                              {item.card_name}
+                            </Badge>
+                          ) : null}
+                        </div>
+                        <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[11.5px] text-muted">
+                          {item.directory?.logical_path ? (
+                            <span className="truncate font-mono">
+                              {item.directory.logical_path}
+                            </span>
+                          ) : null}
+                          {item.created_at ? (
+                            <span>· {formatDateTime(item.created_at)}</span>
+                          ) : null}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex shrink-0 items-center gap-2">
+                      {!item.directory ? (
+                        <Button
+                          variant="ghost"
+                          size="xs"
+                          disabled={syncing}
+                          leadingIcon={<CloudUpload size={13} />}
+                          onClick={() => void sync(item.id, true)}
+                        >
+                          同步
+                        </Button>
+                      ) : null}
+                      <Button
+                        variant="primary"
+                        size="sm"
+                        disabled={syncing || openingReview}
+                        leadingIcon={<Play size={13} />}
+                        trailingIcon={<ChevronRight size={14} />}
+                        onClick={() => void startReview(item)}
+                      >
+                        继续审图
+                      </Button>
+                    </div>
+                  </div>
+
+                  {/* Stats & Progress Row */}
+                  <div className="flex flex-wrap items-center justify-between gap-4 border-t border-subtle pt-2.5">
+                    <div className="flex flex-wrap items-center gap-3 text-[12px] tabular-nums">
+                      <span className="font-medium text-primary">
+                        共 {stats.total} 张
+                      </span>
+                      <span className="inline-flex items-center gap-1 text-success">
+                        <Flag size={11} fill="currentColor" />
+                        留用 {stats.pick}
+                      </span>
+                      <span className="inline-flex items-center gap-1 text-danger">
+                        <X size={12} />
+                        排除 {stats.reject}
+                      </span>
+                      <span className="inline-flex items-center gap-1 text-warning">
+                        <Star size={11} fill="currentColor" />
+                        ≥3星 {stats.rated}
+                      </span>
+                    </div>
+
+                    <div className="flex w-full max-w-[240px] items-center gap-2.5">
+                      <Progress
+                        size="sm"
+                        value={stats.reviewed}
+                        max={Math.max(1, stats.total)}
+                        tone={progressPct === 100 ? "success" : "accent"}
+                      />
+                      <span className="shrink-0 font-mono text-[11px] text-muted tabular-nums">
+                        已审 {progressPct}%
+                      </span>
+                    </div>
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+        ) : (
+          <div className="rounded-[var(--radius-md)] border border-default bg-surface">
+            <EmptyState
+              icon={<Camera size={24} />}
+              title="打开照片目录，开始暗房初选"
+              description="支持 RAW + JPG 配对浏览、AF 对焦点检视、1–5 星评级与留用/排除标记，一键导出精选 RAW。"
+              action={
+                <Button
+                  variant="primary"
+                  size="sm"
+                  disabled={!desktopAvailable}
+                  leadingIcon={<FolderOpen size={14} />}
+                  onClick={() => setOpen(true)}
+                >
+                  打开照片目录
+                </Button>
+              }
+            />
+          </div>
+        )}
+      </div>
+
+      <OpenReviewDialog
+        open={open}
+        onClose={() => setOpen(false)}
+        onOpened={async (id) => {
+          await refresh();
+          setOpen(false);
+          setSelected(id);
+          setReview(true);
+          void client.invalidateQueries({ queryKey: ["volumes"] });
+        }}
+      />
     </section>
   );
 }

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { errorMessage } from "./api";
+import { getIpcErrorMessage } from "@/lib/ipc";
 import {
   reviewApi,
   type PhotoReviewInput,
@@ -16,6 +16,7 @@ export function useReviewScan() {
   const [progress, setProgress] = useState<PhotoReviewProgress | null>(null);
   const [cancelling, setCancelling] = useState(false);
   const [error, setError] = useState("");
+
   useEffect(
     () => () => {
       const run = active.current;
@@ -27,6 +28,7 @@ export function useReviewScan() {
     },
     [],
   );
+
   const open = async (input: PhotoReviewInput) => {
     if (active.current) return null;
     const run = {
@@ -50,8 +52,8 @@ export function useReviewScan() {
         setProgress(next);
       });
       return run.cancelled || active.current !== run ? null : session;
-    } catch (error) {
-      if (!run.cancelled && active.current === run) throw error;
+    } catch (err) {
+      if (!run.cancelled && active.current === run) throw err;
       return null;
     } finally {
       if (active.current === run) {
@@ -60,6 +62,7 @@ export function useReviewScan() {
       }
     }
   };
+
   const cancel = useCallback(async () => {
     const run = active.current;
     if (!run || run.progress?.stage === "saving" || run.cancelled) return;
@@ -67,14 +70,15 @@ export function useReviewScan() {
     setCancelling(true);
     try {
       await reviewApi.cancelScan(run.id);
-    } catch (error) {
+    } catch (err) {
       if (active.current === run) {
         run.cancelled = false;
         setCancelling(false);
-        setError(errorMessage(error));
+        setError(getIpcErrorMessage(err));
       }
     }
   }, []);
+
   useEffect(() => {
     if (!pending) return;
     const keydown = (event: KeyboardEvent) => {
@@ -86,6 +90,7 @@ export function useReviewScan() {
     window.addEventListener("keydown", keydown);
     return () => window.removeEventListener("keydown", keydown);
   }, [pending, cancel]);
+
   return {
     open,
     cancel,
