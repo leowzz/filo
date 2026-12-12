@@ -1,5 +1,6 @@
-import { invoke as tauriInvoke } from "@tauri-apps/api/core";
 import { create } from "zustand";
+import { ipcInvoke, setCredentialRetryHandler } from "@/lib/ipc";
+import { queryKeys } from "@/lib/queryKeys";
 
 type CredentialRequest =
   | { key: string; kind: "unlock" }
@@ -10,7 +11,9 @@ type Pending = {
   resolve: () => void;
   reject: (error: Error) => void;
 };
+
 const pending: Pending[] = [];
+
 export const useCredentialPrompt = create<{
   request: CredentialRequest | null;
 }>(() => ({ request: null }));
@@ -40,53 +43,30 @@ export function finishCredentialAccess(success: boolean) {
   else current?.reject(new Error("已取消凭据输入"));
 }
 
-// Credential errors occur before the command can use the connection. Coalesce
-// concurrent unlocks and replay only after the user supplies the missing secret.
-// Timeouts cover IPC/network work, never time spent typing into a prompt.
+// Register the prompt bridge once so `@/lib/ipc`'s retry loop handles both
+// `credentials_locked` and `credentials_required` transparently in Tauri.
+setCredentialRetryHandler(async (context) => {
+  if (context.kind === "unlock") {
+    await requestCredentialAccess();
+  } else {
+    await requestCredentialAccess(context.reference);
+  }
+});
+
+// Unified IPC bridge: routes through `@/lib/ipc` so dev browser / `?mock=1`
+// gets live mock data while real Tauri runtime retains full credential retry
+// and timeout semantics.
 export async function credentialInvoke<T>(
   command: string,
   args?: Record<string, unknown>,
   timeout?: { ms: number; message: string },
+  signal?: AbortSignal,
 ): Promise<T> {
-  for (let attempt = 0; ; attempt += 1) {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    try {
-      const call = tauriInvoke<T>(command, args);
-      return await (timeout
-        ? Promise.race([
-            call,
-            new Promise<never>((_, reject) => {
-              timer = setTimeout(
-                () => reject(new Error(timeout.message)),
-                timeout.ms,
-              );
-            }),
-          ])
-        : call);
-    } catch (error) {
-      if (
-        !error ||
-        typeof error !== "object" ||
-        !("code" in error) ||
-        attempt >= 3
-      )
-        throw error;
-      if (error.code === "credentials_locked") {
-        const status = await tauriInvoke<{ locked: boolean }>(
-          "get_credential_settings",
-        );
-        if (status.locked) await requestCredentialAccess();
-      } else if (
-        error.code === "credentials_required" &&
-        "credential_ref" in error &&
-        typeof error.credential_ref === "string"
-      ) {
-        await requestCredentialAccess(error.credential_ref);
-      } else throw error;
-    } finally {
-      clearTimeout(timer);
-    }
-  }
+  return ipcInvoke<T>(command, args, {
+    timeoutMs: timeout?.ms,
+    timeoutMessage: timeout?.message,
+    signal,
+  });
 }
 
 export type CredentialMode = "plain" | "master" | "memory";
@@ -95,22 +75,24 @@ export type CredentialStatus = {
   locked: boolean;
   legacy_import_available: boolean;
 };
-export const credentialSettingsKey = ["credential-settings"];
+
+export const credentialSettingsKey = [...queryKeys.credentialSettings()];
+
 export const credentialApi = {
-  status: () => tauriInvoke<CredentialStatus>("get_credential_settings"),
+  status: () => ipcInvoke<CredentialStatus>("get_credential_settings"),
   configure: (
     mode: CredentialMode,
     password: string,
     currentPassword: string,
   ) =>
-    tauriInvoke<CredentialStatus>("save_credential_settings", {
+    ipcInvoke<CredentialStatus>("save_credential_settings", {
       mode,
       password: password || null,
       currentPassword: currentPassword || null,
     }),
   unlock: (password: string) =>
-    tauriInvoke<CredentialStatus>("unlock_credentials", { password }),
+    ipcInvoke<CredentialStatus>("unlock_credentials", { password }),
   reset: () =>
-    tauriInvoke<CredentialStatus>("reset_credentials", { confirmed: true }),
+    ipcInvoke<CredentialStatus>("reset_credentials", { confirmed: true }),
   importLegacy: () => credentialInvoke<number>("import_legacy_credentials"),
 };

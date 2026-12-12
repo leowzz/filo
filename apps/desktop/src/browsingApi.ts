@@ -1,5 +1,10 @@
+import { queryKeys } from "@/lib/queryKeys";
 import { credentialInvoke as invoke } from "./credentialAccess";
-import type { Entry, Locator } from "./types";
+import type { Entry, Locator, SortDirection } from "./types";
+
+export { queryKeys };
+export type { SortDirection };
+
 export type Preview = {
   kind: "image" | "text" | "pdf";
   mime: string;
@@ -60,14 +65,36 @@ export type S3Action =
     }
   | { action: "set_tags"; tags: Record<string, string> }
   | { action: "set_acl"; acl: string; confirmation: string };
+
 export const browsingApi = {
-  preview: (locator: Locator, thumbnail = false) =>
-    invoke<Preview>("preview_entry", { locator, thumbnail }),
-  stamp: (parent: Locator) => invoke<string>("directory_stamp", { parent }),
-  search: (parent: Locator, query: string, showHidden: boolean) =>
-    invoke<string>("start_content_search", { parent, query, showHidden }),
-  searchStatus: (id: string, cancel = false) =>
-    invoke<SearchState>("content_search_status", { id, cancel }),
-  s3: <T>(locator: Locator, action: S3Action) =>
-    invoke<T>("manage_s3", { locator, action }),
+  preview: (locator: Locator, thumbnail = false, signal?: AbortSignal) =>
+    invoke<Preview>(
+      "preview_entry",
+      { locator, thumbnail },
+      undefined,
+      signal,
+    ),
+  stamp: (parent: Locator, signal?: AbortSignal) =>
+    invoke<string>("directory_stamp", { parent }, undefined, signal),
+  search: (
+    parent: Locator,
+    query: string,
+    showHidden: boolean,
+    signal?: AbortSignal,
+  ) =>
+    invoke<string>(
+      "start_content_search",
+      { parent, query, showHidden },
+      undefined,
+      signal,
+    ),
+  searchStatus: (id: string, cancel = false, signal?: AbortSignal) =>
+    invoke<SearchState>(
+      "content_search_status",
+      { id, cancel },
+      undefined,
+      signal,
+    ),
+  s3: <T>(locator: Locator, action: S3Action, signal?: AbortSignal) =>
+    invoke<T>("manage_s3", { locator, action }, undefined, signal),
 };

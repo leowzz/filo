@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { useUiStore, type ThemePreference } from "@/stores";
 
 const debugModeKey = "filo.debug-mode";
 const ratingDelayKey = "filo.review-rating-delay";
@@ -40,6 +41,9 @@ export const useAppSettings = create<{
   setRatingAdvanceDelay: (delay: number) => void;
   reviewAnimationDuration: number;
   setReviewAnimationDuration: (duration: number) => void;
+  theme: ThemePreference;
+  setTheme: (theme: ThemePreference) => void;
+  cycleTheme: () => void;
 }>((set) => ({
   reviewAnimationDuration: readAnimationDuration(),
   setReviewAnimationDuration: (reviewAnimationDuration) => {
@@ -72,4 +76,19 @@ export const useAppSettings = create<{
     }
     set({ debugMode });
   },
+  theme: useUiStore.getState().theme,
+  setTheme: (theme) => {
+    useUiStore.getState().setTheme(theme);
+    set({ theme });
+  },
+  cycleTheme: () => {
+    useUiStore.getState().cycleTheme();
+    set({ theme: useUiStore.getState().theme });
+  },
 }));
+
+useUiStore.subscribe((ui) => {
+  if (useAppSettings.getState().theme !== ui.theme) {
+    useAppSettings.setState({ theme: ui.theme });
+  }
+});

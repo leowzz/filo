@@ -104,11 +104,14 @@ export const isDirectory = (entry: Entry) =>
 
 export type ConflictPolicy = "reject" | "overwrite" | "skip" | "rename";
 export type EntrySort = "provider" | "name" | "size" | "modified";
+export type SortDirection = "asc" | "desc";
 export type ListOptions = {
   search: string;
   show_hidden: boolean;
   folders_only: boolean;
   sort: EntrySort;
+  sortDir?: SortDirection;
+  sort_dir?: SortDirection;
 };
 export type EntryPage = {
   entries: Entry[];
@@ -129,8 +132,32 @@ export type RemovableVolume = {
   file_system: string;
   volume_serial: string;
   size: number;
+  free_bytes?: number;
+  has_dcim?: boolean;
+  removable?: boolean;
 };
-export type CopyDirectoryResult = { files: number; bytes: number };
+export type CardCopyConflictPolicy = "skip_identical" | "rename" | "overwrite";
+export type CardCopyProgress = {
+  request_id: string;
+  current_file: string;
+  completed_files: number;
+  total_files: number;
+  copied_bytes: number;
+  total_bytes: number;
+  skipped_files: number;
+  done: boolean;
+  cancelled: boolean;
+};
+export type CopyDirectoryResult = {
+  files: number;
+  bytes: number;
+  skipped?: number;
+  renamed?: number;
+  overwritten?: number;
+  total_files?: number;
+  total_bytes?: number;
+  cancelled?: boolean;
+};
 export type DeleteMode = "default" | "permanent";
 export type DeleteOutcome = "trashed" | "permanently_deleted";
 export type TransferJob = {

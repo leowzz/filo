@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type PointerEvent } from "react";
 import { Folder, X } from "lucide-react";
+import { cn } from "@/ui";
 import {
   sameFolder,
   useFolderFavorites,
@@ -15,9 +16,13 @@ export function FavoriteFolders({
   volumes: Volume[];
   navigate: (volumeId: string, path: string) => void;
 }) {
-  const { favorites, remove, move } = useFolderFavorites();
-  const state = useBrowser();
-  const current = state.history[state.index];
+  const favorites = useFolderFavorites((s) => s.favorites);
+  const remove = useFolderFavorites((s) => s.remove);
+  const move = useFolderFavorites((s) => s.move);
+
+  const page = useBrowser((s) => s.page);
+  const current = useBrowser((s) => s.history[s.index]);
+
   const list = useRef<HTMLElement>(null);
   const gesture = useRef<{
     folder: FolderFavorite;
@@ -35,6 +40,7 @@ export function FavoriteFolders({
     setDragging(null);
     setInsertion(null);
   };
+
   useEffect(() => {
     if (!dragging) return;
     const cancel = (event: KeyboardEvent) => {
@@ -60,10 +66,11 @@ export function FavoriteFolders({
       x > bounds.right ||
       y < bounds.top - 8 ||
       y > bounds.bottom + 8
-    )
+    ) {
       return null;
+    }
     const rows = Array.from(
-      element.querySelectorAll<HTMLElement>(".favorite-row"),
+      element.querySelectorAll<HTMLElement>("[data-favorite-row]"),
     );
     const index = rows.findIndex((row) => {
       const rect = row.getBoundingClientRect();
@@ -78,8 +85,9 @@ export function FavoriteFolders({
     if (
       !drag.active &&
       Math.hypot(event.clientX - drag.x, event.clientY - drag.y) < 6
-    )
+    ) {
       return;
+    }
     drag.active = true;
     suppressClick.current = true;
     setDragging(drag.folder);
@@ -99,27 +107,47 @@ export function FavoriteFolders({
   return (
     <nav
       ref={list}
-      className={`favorite-nav${dragging ? " is-sorting" : ""}`}
       aria-label="收藏目录"
-    >
-      {favorites.length === 0 && (
-        <p className="favorites-empty">右键目录可固定到这里</p>
+      className={cn(
+        "flex flex-col gap-0.5",
+        dragging && "cursor-grabbing select-none",
       )}
+    >
+      {favorites.length === 0 ? (
+        <p className="m-0 px-2 py-1 text-[11px] text-muted select-none">
+          右键目录可固定到这里
+        </p>
+      ) : null}
       {favorites.map((folder, index) => {
         const target = volumes.find((item) => item.id === folder.volumeId);
         const active =
-          state.page === "browser" && current && sameFolder(current, folder);
-        const source = dragging && sameFolder(dragging, folder);
+          page === "browser" && Boolean(current && sameFolder(current, folder));
+        const isSource = Boolean(dragging && sameFolder(dragging, folder));
+        const showBefore = insertion === index;
+        const showAfter =
+          insertion === favorites.length && index === favorites.length - 1;
+
         return (
           <div
-            className={`favorite-row${source ? " is-dragging" : ""}${insertion === index ? " insert-before" : ""}${insertion === favorites.length && index === favorites.length - 1 ? " insert-after" : ""}`}
-            key={JSON.stringify([folder.volumeId, folder.path])}
+            key={`${folder.volumeId}:${folder.path}`}
+            data-favorite-row="true"
+            className={cn(
+              "group relative flex items-center rounded-[var(--radius-sm)] transition-opacity",
+              isSource && "opacity-45",
+            )}
           >
+            {showBefore ? (
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-x-1 -top-px z-10 h-[2px] rounded-full bg-accent"
+              />
+            ) : null}
             <button
-              className={`nav-item favorite-link${active ? " active" : ""}`}
+              type="button"
               title={`${target?.name ?? "存储空间不可用"} / ${folder.path || folder.name}\n拖拽排序，或按 Alt + ↑ / ↓`}
               aria-current={active ? "page" : undefined}
               aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
+              disabled={!target}
               onClick={(event) => {
                 if (suppressClick.current) {
                   event.preventDefault();
@@ -145,9 +173,10 @@ export function FavoriteFolders({
                 const drag = gesture.current;
                 if (!drag || drag.pointerId !== event.pointerId) return;
                 if (drag.active) {
-                  const index = insertionAt(event.clientX, event.clientY);
-                  if (index !== null)
-                    move(drag.folder, favorites[index] ?? null);
+                  const targetIndex = insertionAt(event.clientX, event.clientY);
+                  if (targetIndex !== null) {
+                    move(drag.folder, favorites[targetIndex] ?? null);
+                  }
                 }
                 cancelDrag();
               }}
@@ -157,26 +186,53 @@ export function FavoriteFolders({
                 if (
                   !event.altKey ||
                   !["ArrowUp", "ArrowDown"].includes(event.key)
-                )
+                ) {
                   return;
+                }
                 event.preventDefault();
-                if (event.key === "ArrowUp" && index > 0)
+                if (event.key === "ArrowUp" && index > 0) {
                   move(folder, favorites[index - 1]);
-                if (event.key === "ArrowDown" && index < favorites.length - 1)
+                }
+                if (event.key === "ArrowDown" && index < favorites.length - 1) {
                   move(folder, favorites[index + 2] ?? null);
+                }
               }}
+              className={cn(
+                "flex h-7 w-full min-w-0 cursor-pointer items-center gap-2 rounded-[var(--radius-sm)] border-0 pr-6 pl-2 text-left text-[13px] transition-colors duration-[var(--duration-fast)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-ring)]",
+                active
+                  ? "bg-accent-soft font-medium text-accent-text"
+                  : "bg-transparent text-secondary hover:bg-hover hover:text-primary",
+                !target && "cursor-not-allowed opacity-45",
+              )}
             >
-              <Folder size={17} />
-              <span className="truncate">{folder.name}</span>
+              <Folder
+                size={15}
+                strokeWidth={1.75}
+                className={cn(
+                  "shrink-0",
+                  active ? "text-accent-text" : "text-muted",
+                )}
+              />
+              <span className="min-w-0 flex-1 truncate">{folder.name}</span>
             </button>
             <button
-              className="favorite-remove"
+              type="button"
               title="取消收藏"
               aria-label={`取消收藏 ${folder.name}`}
-              onClick={() => remove(folder)}
+              onClick={(event) => {
+                event.stopPropagation();
+                remove(folder);
+              }}
+              className="absolute right-1 inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded-[var(--radius-xs)] border-0 bg-transparent text-muted opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 hover:bg-active hover:text-primary focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-ring)]"
             >
-              <X size={13} />
+              <X size={12} strokeWidth={2} />
             </button>
+            {showAfter ? (
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-x-1 -bottom-px z-10 h-[2px] rounded-full bg-accent"
+              />
+            ) : null}
           </div>
         );
       })}

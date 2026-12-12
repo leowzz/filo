@@ -1,29 +1,41 @@
+import {
+  createIpcChannel,
+  getIpcErrorMessage,
+  isDesktopAvailable,
+} from "@/lib/ipc";
 import { credentialInvoke as invoke } from "./credentialAccess";
-import { Channel, isTauri } from "@tauri-apps/api/core";
 import type {
+  CardCopyConflictPolicy,
+  ConflictPolicy,
+  Connection,
+  CopyDirectoryResult,
+  DeleteMode,
+  DeleteOutcome,
   Entry,
   EntryPage,
   ListOptions,
-  ConflictPolicy,
   Locator,
-  Volume,
-  TransferJob,
-  TransferKind,
-  DeleteMode,
-  DeleteOutcome,
-  Connection,
-  S3Input,
-  RemoteInput,
-  SftpPrivateKey,
-  SftpHostKeyInspection,
-  TransferSettings,
-  RemovableVolume,
-  CopyDirectoryResult,
   PreviewCacheInfo,
   PreviewCacheSettings,
+  RemovableVolume,
+  RemoteInput,
+  S3Input,
+  SftpHostKeyInspection,
+  SftpPrivateKey,
+  TransferJob,
+  TransferKind,
+  TransferSettings,
+  Volume,
 } from "./types";
 
-export const desktop = isTauri();
+export const desktop = isDesktopAvailable();
+
+function serializeListOptions(options: ListOptions) {
+  const { sortDir, sort_dir, ...rest } = options;
+  const resolvedDir = sort_dir ?? sortDir;
+  return resolvedDir ? { ...rest, sort_dir: resolvedDir } : rest;
+}
+
 export const api = {
   previewCache: () =>
     desktop
@@ -50,8 +62,20 @@ export const api = {
     desktop
       ? invoke<RemovableVolume[]>("list_removable_volumes")
       : Promise.resolve([]),
-  copyLocalDirectory: (source: string, destination: string) =>
-    invoke<CopyDirectoryResult>("copy_local_directory", { source, destination }),
+  copyLocalDirectory: (
+    source: string,
+    destination: string,
+    conflictPolicy?: CardCopyConflictPolicy,
+    requestId?: string,
+  ) =>
+    invoke<CopyDirectoryResult>("copy_local_directory", {
+      source,
+      destination,
+      ...(conflictPolicy ? { conflictPolicy } : {}),
+      ...(requestId ? { requestId } : {}),
+    }),
+  cancelCardCopy: (requestId: string) =>
+    invoke<void>("cancel_card_copy", { requestId }),
   connections: () =>
     desktop ? invoke<Connection[]>("list_connections") : Promise.resolve([]),
   saveS3: (volumeId: string | null, input: S3Input) =>
@@ -110,8 +134,7 @@ export const api = {
     onProgress: (job: TransferJob) => void,
     conflictPolicy: ConflictPolicy = "reject",
   ) => {
-    const channel = new Channel<TransferJob>();
-    channel.onmessage = onProgress;
+    const channel = createIpcChannel<TransferJob>(onProgress);
     return invoke<{ jobs: TransferJob[]; failures: string[] } | null>(
       "transfer_local_file",
       {
@@ -126,8 +149,7 @@ export const api = {
     sources: Locator[],
     onProgress: (job: TransferJob) => void,
   ) => {
-    const channel = new Channel<TransferJob>();
-    channel.onmessage = onProgress;
+    const channel = createIpcChannel<TransferJob>(onProgress);
     return invoke<{ jobs: TransferJob[]; failures: string[] }>(
       "download_files",
       {
@@ -156,8 +178,7 @@ export const api = {
     conflictPolicy: ConflictPolicy,
     conflictPaths?: string[],
   ) => {
-    const channel = new Channel<TransferJob>();
-    channel.onmessage = onProgress;
+    const channel = createIpcChannel<TransferJob>(onProgress);
     return invoke<{ jobs: TransferJob[]; failures: string[] }>(
       "upload_dropped_files",
       {
@@ -185,14 +206,25 @@ export const api = {
       readOnly,
       changeDirectory,
     }),
-  entriesPage: (parent: Locator, options: ListOptions, cursor: string | null) =>
-    invoke<EntryPage>("list_entries_page", {
-      parent,
-      options,
-      cursor,
-      limit: 200,
-    }),
-  entries: (parent: Locator) => invoke<Entry[]>("list_entries", { parent }),
+  entriesPage: (
+    parent: Locator,
+    options: ListOptions,
+    cursor: string | null,
+    signal?: AbortSignal,
+  ) =>
+    invoke<EntryPage>(
+      "list_entries_page",
+      {
+        parent,
+        options: serializeListOptions(options),
+        cursor,
+        limit: 200,
+      },
+      undefined,
+      signal,
+    ),
+  entries: (parent: Locator, signal?: AbortSignal) =>
+    invoke<Entry[]>("list_entries", { parent }, undefined, signal),
   removeLocal: (volumeId: string) =>
     invoke<void>("remove_local_storage", { volumeId, confirmed: true }),
   transfers: () =>
@@ -203,8 +235,7 @@ export const api = {
     conflictPolicy: ConflictPolicy,
     onProgress: (job: TransferJob) => void,
   ) => {
-    const channel = new Channel<TransferJob>();
-    channel.onmessage = onProgress;
+    const channel = createIpcChannel<TransferJob>(onProgress);
     return invoke<TransferJob>("retry_transfer", {
       jobId,
       conflictPolicy,
@@ -218,8 +249,7 @@ export const api = {
     onProgress: (job: TransferJob) => void,
     conflictPolicy: ConflictPolicy = "reject",
   ) => {
-    const channel = new Channel<TransferJob>();
-    channel.onmessage = onProgress;
+    const channel = createIpcChannel<TransferJob>(onProgress);
     return invoke<TransferJob>("start_transfer", {
       kind,
       conflictPolicy,
@@ -251,8 +281,7 @@ export const api = {
       recursive,
     }),
 };
+
 export function errorMessage(error: unknown): string {
-  if (error && typeof error === "object" && "message" in error)
-    return String(error.message);
-  return typeof error === "string" ? error : "操作失败，请重试";
+  return getIpcErrorMessage(error);
 }

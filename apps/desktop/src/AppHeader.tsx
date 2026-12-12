@@ -1,3 +1,30 @@
+import { useEffect, useRef } from "react";
+import {
+  ChevronLeft,
+  ChevronRight,
+  Command,
+  Download,
+  Eye,
+  FileSearch,
+  FolderPlus,
+  Images,
+  LoaderCircle,
+  PanelLeftOpen,
+  PanelRight,
+  Plus,
+  RefreshCw,
+  Trash2,
+  Upload,
+} from "lucide-react";
+import { isTauri } from "@/lib/ipc";
+import {
+  selectSearchFocusTrigger,
+  selectSidebarCollapsed,
+  useBrowserPrefsStore,
+  useUiStore,
+} from "@/stores";
+import { Button, IconButton, Kbd, SearchInput, Tooltip, cn } from "@/ui";
+import { PathBar } from "@/features/shell/PathBar";
 import { FloatingNotice } from "./FloatingNotice";
 import {
   BrowserActionsMenu,
@@ -5,24 +32,6 @@ import {
   type BrowserAction,
 } from "./BrowserActionsMenu";
 import { useDirectoryRefresh } from "./useDirectoryRefresh";
-import {
-  ChevronLeft,
-  ChevronRight,
-  Images,
-  LoaderCircle,
-  Download,
-  Eye,
-  FileSearch,
-  FolderPlus,
-  LockKeyhole,
-  PanelRight,
-  Plus,
-  RefreshCw,
-  Search,
-  Trash2,
-  Upload,
-  X,
-} from "lucide-react";
 import { useBrowser } from "./store";
 import { TransferTasksMenu } from "./TransferTasksMenu";
 import { canCutVolume, canWriteVolume } from "./fileClipboard";
@@ -31,12 +40,23 @@ import {
   type DeleteMode,
   type Entry,
   type Locator,
-  type TransferKind,
   type TransferJob,
+  type TransferKind,
   type Volume,
 } from "./types";
-
 import type { Dialog } from "./StorageActionDialog";
+
+const PAGE_META: Record<
+  Exclude<ReturnType<typeof useBrowser.getState>["page"], "browser">,
+  { title: string; subtitle: string }
+> = {
+  overview: { title: "概览", subtitle: "本地与云端存储空间总览" },
+  transfers: { title: "传输任务", subtitle: "实时队列与历史记录" },
+  settings: { title: "设置", subtitle: "偏好、凭据安全与预览缓存" },
+  "photo-library": { title: "审图", subtitle: "相册筛选与评分" },
+  "photo-import": { title: "拷卡", subtitle: "存储卡安全导入" },
+  "photo-review": { title: "审图", subtitle: "照片快速审阅" },
+};
 
 export function AppHeader({
   volumes,
@@ -113,16 +133,48 @@ export function AppHeader({
   onReview: (root: Locator) => void;
   reviewPending: boolean;
 }) {
-  const state = useBrowser();
+  const page = useBrowser((s) => s.page);
+  const index = useBrowser((s) => s.index);
+  const historyLength = useBrowser((s) => s.history.length);
+  const showHidden = useBrowser((s) => s.showHidden);
+  const showDetails = useBrowser((s) => s.showDetails);
+  const hasClipboard = useBrowser((s) => (s.clipboard?.entries.length ?? 0) > 0);
+  const toggleHidden = useBrowser((s) => s.toggleHidden);
+  const toggleDetails = useBrowser((s) => s.toggleDetails);
+  const setPage = useBrowser((s) => s.setPage);
+
+  const sidebarCollapsed = useBrowserPrefsStore(selectSidebarCollapsed);
+  const toggleSidebarCollapsed = useBrowserPrefsStore(
+    (s) => s.toggleSidebarCollapsed,
+  );
+
+  const searchFocusTrigger = useUiStore(selectSearchFocusTrigger);
+  const setCommandPaletteOpen = useUiStore((s) => s.setCommandPaletteOpen);
+
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const lastSearchTriggerRef = useRef(searchFocusTrigger);
+
+  useEffect(() => {
+    if (searchFocusTrigger === lastSearchTriggerRef.current) return;
+    lastSearchTriggerRef.current = searchFocusTrigger;
+    searchInputRef.current?.focus();
+    searchInputRef.current?.select();
+  }, [searchFocusTrigger]);
+
+  const macTauri =
+    isTauri() &&
+    typeof navigator !== "undefined" &&
+    navigator.platform.toLowerCase().includes("mac");
+
   const canOperate =
     selectedEntries.length > 0 &&
     selectedEntries.every((entry) => entry.kind !== "symlink");
-  const browsing = state.page === "browser" && !!volume;
-  const remote = !!volume && volume.root.type !== "local";
+  const browsing = page === "browser" && Boolean(volume);
+  const remote = Boolean(volume && volume.root.type !== "local");
   const canWrite = canWriteVolume(volume);
   const canCut = canCutVolume(volume);
-  const hasClipboard = (state.clipboard?.entries.length ?? 0) > 0;
   const refresh = useDirectoryRefresh(parent, remote, browsing);
+
   const actions: BrowserAction[] = [
     {
       id: "open",
@@ -203,8 +255,8 @@ export function AppHeader({
       group: "显示",
       label: "显示隐藏文件",
       disabled: !browsing,
-      checked: state.showHidden,
-      run: state.toggleHidden,
+      checked: showHidden,
+      run: toggleHidden,
     },
     {
       id: "auto-refresh",
@@ -241,207 +293,319 @@ export function AppHeader({
     },
   ];
   const nativeFailed = useNativeBrowserMenu(actions);
+
+  const pageMeta = page === "browser" ? null : PAGE_META[page];
+
   return (
     <>
-      <header className="topbar" data-tauri-drag-region>
-        <div className="topbar-title" data-tauri-drag-region>
-          {state.page === "browser" && volume && (
-            <div className="navigation-buttons">
-              <button
-                className="icon-button"
-                aria-label="后退"
-                title="后退"
-                disabled={state.index <= 0}
-                onClick={() => {
-                  onStep(-1);
-                }}
-              >
-                <ChevronLeft size={23} />
-              </button>
-              <button
-                className="icon-button"
-                aria-label="前进"
-                title="前进"
-                disabled={state.index >= state.history.length - 1}
-                onClick={() => {
-                  onStep(1);
-                }}
-              >
-                <ChevronRight size={23} />
-              </button>
-            </div>
-          )}
-          <h1 data-tauri-drag-region>
-            {state.page === "browser"
-              ? (path.split("/").filter(Boolean).at(-1) ??
-                volume?.name ??
-                "存储浏览器")
-              : {
-                  overview: "概览",
-                  transfers: "传输任务",
-                  settings: "设置",
-                  "photo-library": "审图",
-                  "photo-import": "拷卡",
-                  "photo-review": "审图",
-                }[state.page]}
-          </h1>
-          {state.page === "browser" && volume?.read_only && (
-            <span className="readonly-label">
-              <LockKeyhole size={12} />
-              只读
-            </span>
-          )}
-        </div>
-        {state.page === "browser" && volume ? (
-          <div className="toolbar-actions">
-            <button
-              className="secondary"
-              disabled={reviewPending}
-              title={
-                volume.read_only
-                  ? "只读存储无法保存审图进度"
-                  : "审阅当前目录的照片"
-              }
-              onClick={() => onReview(parent)}
+      <header
+        data-tauri-drag-region
+        className={cn(
+          "flex h-11 shrink-0 items-center gap-2 border-b border-subtle bg-surface pr-2.5 text-primary select-none",
+          sidebarCollapsed && macTauri ? "pl-[76px]" : "pl-2.5",
+        )}
+      >
+        {/* Expand sidebar button when collapsed */}
+        {sidebarCollapsed ? (
+          <Tooltip content="展开侧栏" shortcut={["⌘", "B"]} side="bottom">
+            <IconButton
+              size="sm"
+              variant="ghost"
+              aria-label="展开侧栏"
+              onClick={toggleSidebarCollapsed}
             >
-              {reviewPending ? (
-                <LoaderCircle size={17} className="spin" />
-              ) : (
-                <Images size={17} />
-              )}
-              {reviewPending ? "正在打开审图…" : "进入审图"}
-            </button>
-            <button
-              className="icon-button"
-              title="预览（空格）"
-              aria-label="预览"
-              disabled={selectedEntries.length === 0}
-              onClick={onPreview}
-            >
-              <Eye size={19} />
-            </button>
-            <button
-              className="icon-button"
-              title="搜索文件内容"
-              aria-label="搜索文件内容"
-              onClick={onContentSearch}
-            >
-              <FileSearch size={19} />
-            </button>
-            <span className="toolbar-separator" />
-            {volume.root.type !== "local" && (
-              <>
-                <button
-                  className="icon-button"
-                  title="上传文件"
-                  aria-label="上传文件"
-                  disabled={!canWrite || transferPending}
-                  onClick={() =>
-                    onFileTransfer({ remote: parent, upload: true })
-                  }
+              <PanelLeftOpen size={16} strokeWidth={1.75} />
+            </IconButton>
+          </Tooltip>
+        ) : null}
+
+        {browsing && volume ? (
+          <>
+            {/* Navigation Back / Forward */}
+            <div className="flex shrink-0 items-center gap-0.5">
+              <Tooltip content="后退" shortcut={["⌘", "["]} side="bottom">
+                <IconButton
+                  size="sm"
+                  variant="ghost"
+                  aria-label="后退"
+                  disabled={index <= 0}
+                  onClick={() => onStep(-1)}
                 >
-                  <Upload size={18} />
-                </button>
-                <button
-                  className="icon-button"
-                  title="下载文件"
-                  aria-label="下载文件"
-                  disabled={selected?.kind !== "file" || transferPending}
+                  <ChevronLeft size={16} strokeWidth={1.75} />
+                </IconButton>
+              </Tooltip>
+              <Tooltip content="前进" shortcut={["⌘", "]"]} side="bottom">
+                <IconButton
+                  size="sm"
+                  variant="ghost"
+                  aria-label="前进"
+                  disabled={index >= historyLength - 1}
+                  onClick={() => onStep(1)}
+                >
+                  <ChevronRight size={16} strokeWidth={1.75} />
+                </IconButton>
+              </Tooltip>
+            </div>
+
+            {/* Integrated Editable Breadcrumb / Path Bar */}
+            <PathBar volume={volume} path={path} navigate={navigate} />
+
+            {/* Contextual compact action buttons */}
+            <div className="flex shrink-0 items-center gap-1">
+              <Tooltip
+                content={
+                  volume.read_only
+                    ? "只读存储无法保存审图进度"
+                    : "审阅当前目录的照片"
+                }
+                side="bottom"
+              >
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  disabled={reviewPending}
+                  leadingIcon={
+                    reviewPending ? (
+                      <LoaderCircle
+                        size={14}
+                        strokeWidth={1.75}
+                        className="animate-spin"
+                      />
+                    ) : (
+                      <Images size={14} strokeWidth={1.75} />
+                    )
+                  }
+                  onClick={() => onReview(parent)}
+                >
+                  {reviewPending ? "打开中…" : "审图"}
+                </Button>
+              </Tooltip>
+
+              <Tooltip content="预览" shortcut="Space" side="bottom">
+                <IconButton
+                  size="sm"
+                  variant="ghost"
+                  aria-label="预览"
+                  disabled={selectedEntries.length === 0}
+                  onClick={onPreview}
+                >
+                  <Eye size={16} strokeWidth={1.75} />
+                </IconButton>
+              </Tooltip>
+
+              <Tooltip content="搜索文件内容" side="bottom">
+                <IconButton
+                  size="sm"
+                  variant="ghost"
+                  aria-label="搜索文件内容"
+                  onClick={onContentSearch}
+                >
+                  <FileSearch size={16} strokeWidth={1.75} />
+                </IconButton>
+              </Tooltip>
+
+              <span
+                aria-hidden="true"
+                className="mx-0.5 h-4 w-px bg-[var(--border-subtle)]"
+              />
+
+              {volume.root.type !== "local" ? (
+                <>
+                  <Tooltip content="上传文件" side="bottom">
+                    <IconButton
+                      size="sm"
+                      variant="ghost"
+                      aria-label="上传文件"
+                      disabled={!canWrite || transferPending}
+                      onClick={() =>
+                        onFileTransfer({ remote: parent, upload: true })
+                      }
+                    >
+                      <Upload size={16} strokeWidth={1.75} />
+                    </IconButton>
+                  </Tooltip>
+                  <Tooltip content="下载选中文件" side="bottom">
+                    <IconButton
+                      size="sm"
+                      variant="ghost"
+                      aria-label="下载文件"
+                      disabled={selected?.kind !== "file" || transferPending}
+                      onClick={() =>
+                        selected &&
+                        onFileTransfer({
+                          remote: selected.locator,
+                          upload: false,
+                        })
+                      }
+                    >
+                      <Download size={16} strokeWidth={1.75} />
+                    </IconButton>
+                  </Tooltip>
+                </>
+              ) : null}
+
+              <Tooltip
+                content="新建文件夹"
+                shortcut={["⌘", "⇧", "N"]}
+                side="bottom"
+              >
+                <IconButton
+                  size="sm"
+                  variant="ghost"
+                  aria-label="新建文件夹"
+                  disabled={!volume.capabilities.create_directory}
+                  onClick={() => openDialog({ type: "folder" })}
+                >
+                  <FolderPlus size={16} strokeWidth={1.75} />
+                </IconButton>
+              </Tooltip>
+
+              <Tooltip
+                content={volume.capabilities.trash ? "移入回收站" : "删除"}
+                shortcut={["⌘", "⌫"]}
+                side="bottom"
+              >
+                <IconButton
+                  size="sm"
+                  variant="ghost"
+                  aria-label={volume.capabilities.trash ? "移入回收站" : "删除"}
+                  disabled={!canOperate || !volume.capabilities.delete}
                   onClick={() =>
-                    selected &&
-                    onFileTransfer({
-                      remote: selected.locator,
-                      upload: false,
+                    canOperate &&
+                    setDeleteDialog({
+                      entries: selectedEntries,
+                      mode: "default",
                     })
                   }
                 >
-                  <Download size={18} />
-                </button>
-              </>
-            )}
-            <button
-              className="icon-button"
-              title="新建文件夹"
-              aria-label="新建文件夹"
-              disabled={!volume.capabilities.create_directory}
-              onClick={() => openDialog({ type: "folder" })}
-            >
-              <FolderPlus size={20} />
-            </button>
-            <button
-              className="icon-button"
-              title={volume.capabilities.trash ? "移入回收站" : "删除"}
-              aria-label={volume.capabilities.trash ? "移入回收站" : "删除"}
-              disabled={!canOperate || !volume.capabilities.delete}
-              onClick={() =>
-                canOperate &&
-                setDeleteDialog({ entries: selectedEntries, mode: "default" })
-              }
-            >
-              <Trash2 size={18} />
-            </button>
-            <span className="toolbar-separator" />
-            <button
-              className={`icon-button ${state.showDetails ? "on" : ""}`}
-              title="切换详情面板"
-              aria-label="切换详情面板"
-              aria-pressed={state.showDetails}
-              onClick={state.toggleDetails}
-            >
-              <PanelRight size={19} />
-            </button>
-            <button
-              className="icon-button"
-              title="刷新"
-              aria-label="刷新"
-              onClick={() => void onRefresh()}
-            >
-              <RefreshCw size={18} className={isFetching ? "spin" : ""} />
-            </button>
-            <BrowserActionsMenu actions={actions} nativeFailed={nativeFailed} />
-            <label className="search-input">
-              <Search size={15} />
-              <input
+                  <Trash2 size={16} strokeWidth={1.75} />
+                </IconButton>
+              </Tooltip>
+
+              <Tooltip content="刷新目录" side="bottom">
+                <IconButton
+                  size="sm"
+                  variant="ghost"
+                  aria-label="刷新"
+                  onClick={() => void onRefresh()}
+                >
+                  <RefreshCw
+                    size={16}
+                    strokeWidth={1.75}
+                    className={isFetching ? "animate-spin" : undefined}
+                  />
+                </IconButton>
+              </Tooltip>
+
+              <BrowserActionsMenu
+                actions={actions}
+                nativeFailed={nativeFailed}
+              />
+
+              <span
+                aria-hidden="true"
+                className="mx-0.5 h-4 w-px bg-[var(--border-subtle)]"
+              />
+
+              <SearchInput
+                ref={searchInputRef}
+                size="sm"
                 aria-label="筛选当前目录"
-                placeholder="搜索当前目录"
+                placeholder="筛选…"
+                shortcut={["⌘", "F"]}
                 value={search}
                 onChange={(event) => setSearch(event.target.value)}
+                onClear={() => setSearch("")}
+                containerClassName="w-[144px] transition-[width] duration-[var(--duration-normal)] focus-within:w-[192px]"
               />
-              {search && (
-                <button aria-label="清除筛选" onClick={() => setSearch("")}>
-                  <X size={12} />
-                </button>
-              )}
-            </label>
-          </div>
+
+              <Tooltip
+                content="切换详情面板"
+                shortcut={["⌘", "I"]}
+                side="bottom"
+              >
+                <IconButton
+                  size="sm"
+                  variant="ghost"
+                  active={showDetails}
+                  aria-label="切换详情面板"
+                  aria-pressed={showDetails}
+                  onClick={toggleDetails}
+                >
+                  <PanelRight size={16} strokeWidth={1.75} />
+                </IconButton>
+              </Tooltip>
+            </div>
+          </>
         ) : (
-          <button
-            className="icon-button"
-            title="添加存储空间"
-            aria-label="添加存储空间"
-            onClick={() => openDialog({ type: "add" })}
+          <div
+            data-tauri-drag-region
+            className="flex min-w-0 flex-1 items-center gap-2.5"
           >
-            <Plus size={21} />
-          </button>
+            <h1
+              data-tauri-drag-region
+              className="m-0 shrink-0 text-[14px] font-semibold tracking-tight text-primary"
+            >
+              {pageMeta?.title ?? "存储浏览器"}
+            </h1>
+            {pageMeta?.subtitle ? (
+              <span
+                data-tauri-drag-region
+                className="hidden truncate text-[12px] text-muted sm:inline"
+              >
+                {pageMeta.subtitle}
+              </span>
+            ) : null}
+            <div data-tauri-drag-region className="flex-1" />
+            {page === "overview" ? (
+              <Button
+                size="sm"
+                variant="secondary"
+                leadingIcon={<Plus size={14} strokeWidth={1.75} />}
+                onClick={() => openDialog({ type: "add" })}
+              >
+                添加存储空间
+              </Button>
+            ) : null}
+          </div>
         )}
-        <TransferTasksMenu
-          volumes={volumes}
-          jobs={transfers}
-          uploadIds={uploadIds}
-          recentTransfer={recentTransfer}
-          loading={transfersLoading}
-          error={transfersError}
-          onRetry={onRetryTransfers}
-          onViewAll={() => state.setPage("transfers")}
-          onOpenDirectory={onOpenTransferDirectory}
-        />
+
+        {/* Right utility cluster: Transfers + Command Palette */}
+        <div className="flex shrink-0 items-center gap-1">
+          <TransferTasksMenu
+            volumes={volumes}
+            jobs={transfers}
+            uploadIds={uploadIds}
+            recentTransfer={recentTransfer}
+            loading={transfersLoading}
+            error={transfersError}
+            onRetry={onRetryTransfers}
+            onViewAll={() => setPage("transfers")}
+            onOpenDirectory={onOpenTransferDirectory}
+          />
+
+          <Tooltip content="打开命令面板" shortcut={["⌘", "K"]} side="bottom">
+            <button
+              type="button"
+              aria-label="命令面板"
+              onClick={() => setCommandPaletteOpen(true)}
+              className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-[var(--radius-sm)] border border-default bg-canvas px-1.5 text-[11px] font-medium text-secondary transition-colors hover:border-strong hover:bg-hover hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-ring)]"
+            >
+              <Command size={13} strokeWidth={1.75} aria-hidden="true" />
+              <Kbd className="border-0 bg-transparent px-0 text-[10px]">K</Kbd>
+            </button>
+          </Tooltip>
+        </div>
       </header>
-      {browsing && refresh.error && (
+
+      {browsing && refresh.error ? (
         <FloatingNotice key={refresh.error}>
           检查变化失败：{refresh.error}
-          <button onClick={refresh.retry}>重试</button>
+          <button type="button" onClick={refresh.retry}>
+            重试
+          </button>
         </FloatingNotice>
-      )}
+      ) : null}
     </>
   );
 }
