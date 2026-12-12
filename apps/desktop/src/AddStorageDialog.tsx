@@ -1,21 +1,29 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
 import {
   ChevronLeft,
   Cloud,
   FolderOpen,
   HardDrive,
-  LoaderCircle,
+  Loader2,
   Network,
 } from "lucide-react";
-import { desktop, errorMessage } from "./api";
-import { Modal } from "./components";
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import { isDesktopAvailable } from "@/lib/ipc";
+import {
+  Button,
+  Checkbox,
+  cn,
+  Dialog,
+  DialogBody,
+  DialogFooter,
+} from "@/ui";
+import { errorMessage } from "./api";
 import { RemoteForm } from "./RemoteStorageDialog";
-import { S3Form } from "./S3StorageDialog";
 import { s3Providers } from "./s3Providers";
+import { S3Form } from "./S3StorageDialog";
 import {
   isRemoteProtocol,
-  remoteProtocols,
   RemoteProviderIcon,
+  remoteProtocols,
   S3ProviderIcon,
 } from "./StorageProvider";
 import type { RemoteProtocol, S3Provider, Volume } from "./types";
@@ -38,21 +46,23 @@ export function AddStorageDialog({
   onClose: () => void;
   onSaved: (volume: Omit<Volume, "capabilities">) => void;
 }) {
+  const desktopAvailable = isDesktopAvailable();
   const [selected, setSelected] = useState<StorageChoice | null>(null);
   const [visited, setVisited] = useState<StorageChoice[]>([]);
   const [providerBusy, setProviderBusy] = useState(false);
-  const body = useRef<HTMLDivElement>(null);
+  const bodyRef = useRef<HTMLDivElement>(null);
   const busy = mutation.isPending || providerBusy;
 
   useEffect(() => {
-    if (selected)
-      body.current
+    if (selected) {
+      bodyRef.current
         ?.querySelector<HTMLInputElement>(
-          ".storage-detail-panel:not([hidden]) input",
+          '[data-storage-detail-panel="true"]:not([hidden]) input',
         )
         ?.focus({
           preventScroll: window.matchMedia("(min-width: 681px)").matches,
         });
+    }
   }, [selected]);
 
   function select(provider: StorageChoice) {
@@ -61,188 +71,292 @@ export function AddStorageDialog({
     );
     setSelected(provider);
   }
+
   function back() {
     const previous = selected;
     setSelected(null);
     requestAnimationFrame(() => {
-      body.current
+      bodyRef.current
         ?.querySelector<HTMLButtonElement>(`[data-provider="${previous}"]`)
         ?.focus({ preventScroll: false });
     });
   }
 
   return (
-    <Modal
-      title="添加存储空间"
-      className={`storage-add-modal${selected ? " is-expanded" : ""}`}
-      busy={busy}
+    <Dialog
+      open
       onClose={onClose}
+      title="添加存储位置"
+      description={
+        selected
+          ? `配置 ${isRemoteProtocol(selected) ? remoteProtocols[selected].name : s3Providers[selected].name} 连接参数`
+          : "选择本地目录、对象存储或远程文件服务器协议"
+      }
+      size={selected ? "xl" : "lg"}
+      busy={busy}
     >
-      <div className="storage-add-body" ref={body}>
-        <form className="storage-picker" onSubmit={submit}>
-          <fieldset className="connection-fields" disabled={busy}>
+      <div
+        ref={bodyRef}
+        className="flex min-h-0 flex-1 flex-col overflow-hidden md:flex-row"
+      >
+        {/* Left: provider catalog */}
+        <form
+          onSubmit={submit}
+          className={cn(
+            "flex min-h-0 flex-col overflow-y-auto px-5 py-4",
+            selected
+              ? "hidden w-full shrink-0 border-r border-subtle bg-canvas/40 md:flex md:w-[270px]"
+              : "flex-1",
+          )}
+        >
+          <fieldset
+            disabled={busy}
+            className="m-0 flex flex-1 flex-col gap-5 border-0 p-0"
+          >
+            {/* Local filesystem */}
             <section
-              className="storage-section"
               aria-labelledby="local-storage-heading"
+              className="flex flex-col gap-2.5"
             >
-              <h3 id="local-storage-heading">
-                <HardDrive size={17} />
+              <h3
+                id="local-storage-heading"
+                className="flex items-center gap-1.5 text-[12px] font-semibold text-secondary"
+              >
+                <HardDrive size={14} strokeWidth={1.75} />
                 本地文件系统
               </h3>
-              <div className="storage-provider-grid">
-                <button
-                  type="submit"
-                  className="provider-choice"
-                  disabled={!desktop || busy}
+              <button
+                type="submit"
+                disabled={!desktopAvailable || busy}
+                className={cn(
+                  "flex cursor-pointer items-center gap-3 rounded-[var(--radius-md)] border border-default bg-surface px-3.5 py-3 text-left transition-colors duration-[var(--duration-fast)] hover:border-strong hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-ring)] disabled:pointer-events-none disabled:opacity-45",
+                )}
+              >
+                <span
+                  aria-hidden="true"
+                  className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-[var(--radius-md)] border border-subtle bg-accent-soft text-accent-text"
                 >
-                  <span className="storage-provider-icon" aria-hidden="true">
-                    {mutation.isPending ? (
-                      <LoaderCircle size={28} className="spin" />
-                    ) : (
-                      <FolderOpen size={28} />
-                    )}
-                  </span>
-                  <strong>
+                  {mutation.isPending ? (
+                    <Loader2 size={18} className="animate-spin" />
+                  ) : (
+                    <FolderOpen size={18} strokeWidth={1.75} />
+                  )}
+                </span>
+                <div className="min-w-0 flex-1">
+                  <div className="text-[13px] font-medium text-primary">
                     {mutation.isPending ? "正在处理…" : "选择本地目录"}
-                  </strong>
-                </button>
-              </div>
-              <label className="checkbox-label local-storage-readonly">
-                <input
-                  type="checkbox"
-                  checked={readOnly}
-                  onChange={(event) => setReadOnly(event.target.checked)}
-                />
-                以只读方式添加
-              </label>
+                  </div>
+                  <div className="mt-0.5 text-[11px] text-muted">
+                    挂载本机文件夹或外接硬盘
+                  </div>
+                </div>
+              </button>
+              <Checkbox
+                checked={readOnly}
+                onCheckedChange={setReadOnly}
+                label="以只读方式添加"
+              />
             </section>
+
+            {/* S3 providers */}
             <section
-              className="storage-section"
               aria-labelledby="s3-storage-heading"
+              className="flex flex-col gap-2.5"
             >
-              <h3 id="s3-storage-heading">
-                <Cloud size={17} />
-                S3 存储
+              <h3
+                id="s3-storage-heading"
+                className="flex items-center gap-1.5 text-[12px] font-semibold text-secondary"
+              >
+                <Cloud size={14} strokeWidth={1.75} />
+                S3 对象存储
               </h3>
-              <div className="s3-provider-list storage-provider-grid">
-                {(Object.keys(s3Providers) as S3Provider[]).map((provider) => (
-                  <button
-                    key={provider}
-                    type="button"
-                    className="provider-choice"
-                    data-provider={provider}
-                    aria-pressed={selected === provider}
-                    aria-controls={`storage-panel-${provider}`}
-                    disabled={!desktop || busy}
-                    onClick={() => select(provider)}
-                  >
-                    <S3ProviderIcon provider={provider} />
-                    <strong>{s3Providers[provider].name}</strong>
-                  </button>
-                ))}
+              <div
+                className={cn(
+                  "grid gap-2",
+                  selected
+                    ? "grid-cols-1"
+                    : "grid-cols-2 sm:grid-cols-4",
+                )}
+              >
+                {(Object.keys(s3Providers) as S3Provider[]).map((provider) => {
+                  const isActive = selected === provider;
+                  return (
+                    <button
+                      key={provider}
+                      type="button"
+                      data-provider={provider}
+                      aria-pressed={isActive}
+                      aria-controls={`storage-panel-${provider}`}
+                      disabled={!desktopAvailable || busy}
+                      onClick={() => select(provider)}
+                      className={cn(
+                        "flex cursor-pointer items-center gap-2.5 rounded-[var(--radius-md)] border px-3 py-2.5 text-left transition-colors duration-[var(--duration-fast)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-ring)] disabled:pointer-events-none disabled:opacity-45",
+                        !selected && "flex-col items-center py-3.5 text-center",
+                        isActive
+                          ? "border-[var(--accent)] bg-accent-soft/50 text-primary"
+                          : "border-default bg-surface text-primary hover:border-strong hover:bg-hover",
+                      )}
+                    >
+                      <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-[var(--radius-sm)] border border-subtle bg-subtle [&_img]:h-5 [&_img]:w-5 [&_img]:object-contain [&_svg]:h-4 [&_svg]:w-4">
+                        <S3ProviderIcon provider={provider} />
+                      </span>
+                      <span className="truncate text-[12px] font-medium">
+                        {s3Providers[provider].name}
+                      </span>
+                    </button>
+                  );
+                })}
               </div>
             </section>
+
+            {/* Remote protocols */}
             <section
-              className="storage-section"
               aria-labelledby="remote-storage-heading"
+              className="flex flex-col gap-2.5"
             >
-              <h3 id="remote-storage-heading">
-                <Network size={17} />
+              <h3
+                id="remote-storage-heading"
+                className="flex items-center gap-1.5 text-[12px] font-semibold text-secondary"
+              >
+                <Network size={14} strokeWidth={1.75} />
                 远程文件协议
               </h3>
-              <div className="remote-provider-list storage-provider-grid">
+              <div
+                className={cn(
+                  "grid gap-2",
+                  selected
+                    ? "grid-cols-1"
+                    : "grid-cols-2 sm:grid-cols-3",
+                )}
+              >
                 {(Object.keys(remoteProtocols) as RemoteChoice[]).map(
-                  (protocol) => (
-                    <button
-                      key={protocol}
-                      type="button"
-                      className="provider-choice"
-                      data-provider={protocol}
-                      aria-pressed={selected === protocol}
-                      aria-controls={`storage-panel-${protocol}`}
-                      disabled={!desktop || busy}
-                      onClick={() => select(protocol)}
-                    >
-                      <RemoteProviderIcon protocol={protocol} />
-                      <strong>{remoteProtocols[protocol].name}</strong>
-                    </button>
-                  ),
+                  (protocol) => {
+                    const isActive = selected === protocol;
+                    return (
+                      <button
+                        key={protocol}
+                        type="button"
+                        data-provider={protocol}
+                        aria-pressed={isActive}
+                        aria-controls={`storage-panel-${protocol}`}
+                        disabled={!desktopAvailable || busy}
+                        onClick={() => select(protocol)}
+                        className={cn(
+                          "flex cursor-pointer items-center gap-2.5 rounded-[var(--radius-md)] border px-3 py-2.5 text-left transition-colors duration-[var(--duration-fast)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-ring)] disabled:pointer-events-none disabled:opacity-45",
+                          !selected &&
+                            "flex-col items-center py-3.5 text-center",
+                          isActive
+                            ? "border-[var(--accent)] bg-accent-soft/50 text-primary"
+                            : "border-default bg-surface text-primary hover:border-strong hover:bg-hover",
+                        )}
+                      >
+                        <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-[var(--radius-sm)] border border-subtle bg-subtle text-secondary [&_svg]:h-4 [&_svg]:w-4">
+                          <RemoteProviderIcon protocol={protocol} />
+                        </span>
+                        <span className="truncate text-[12px] font-medium">
+                          {remoteProtocols[protocol].name}
+                        </span>
+                      </button>
+                    );
+                  },
                 )}
               </div>
             </section>
           </fieldset>
-          {!desktop && (
-            <p className="error-text">请在桌面应用中使用系统目录选择器。</p>
-          )}
-          {mutation.isError && (
-            <p className="error-text" role="alert">
+
+          {!desktopAvailable ? (
+            <p className="mt-4 rounded-[var(--radius-sm)] border border-[var(--warning)]/25 bg-warning-soft px-3 py-2 text-[12px] text-warning">
+              当前处于非桌面环境，无法打开系统目录选择器。
+            </p>
+          ) : null}
+
+          {mutation.isError ? (
+            <p
+              role="alert"
+              className="mt-4 rounded-[var(--radius-sm)] border border-[var(--danger)]/25 bg-danger-soft px-3 py-2 text-[12px] text-danger"
+            >
               {errorMessage(mutation.error)}
             </p>
-          )}
-          {!selected && (
-            <div className="modal-footer">
-              <button
-                type="button"
-                className="secondary"
-                disabled={busy}
-                onClick={onClose}
-              >
-                取消
-              </button>
-            </div>
-          )}
+          ) : null}
         </form>
-        <div className="storage-detail" inert={!selected}>
-          {selected && (
-            <button
-              type="button"
-              className="storage-back-button"
-              disabled={busy}
-              onClick={back}
-            >
-              <ChevronLeft size={16} />
-              返回选择
-            </button>
-          )}
-          {visited.map((provider) => {
-            const remote = isRemoteProtocol(provider);
-            return (
-              <section
-                key={provider}
-                id={`storage-panel-${provider}`}
-                className="storage-detail-panel"
-                hidden={selected !== provider}
-                aria-labelledby={`storage-heading-${provider}`}
+
+        {/* Right: provider form panel */}
+        {selected ? (
+          <DialogBody className="flex flex-1 flex-col gap-3 px-5 py-4">
+            <div className="flex items-center gap-2 md:hidden">
+              <Button
+                variant="ghost"
+                size="xs"
+                disabled={busy}
+                leadingIcon={<ChevronLeft size={14} strokeWidth={1.75} />}
+                onClick={back}
               >
-                <h3 id={`storage-heading-${provider}`}>
-                  {remote
-                    ? remoteProtocols[provider].name
-                    : s3Providers[provider].name}
-                </h3>
-                {remote ? (
-                  <RemoteForm
-                    protocol={provider}
-                    embedded
-                    externalBusy={mutation.isPending}
-                    onBusyChange={setProviderBusy}
-                    onClose={back}
-                    onSaved={onSaved}
-                  />
-                ) : (
-                  <S3Form
-                    provider={provider}
-                    embedded
-                    externalBusy={mutation.isPending}
-                    onBusyChange={setProviderBusy}
-                    onClose={back}
-                    onSaved={onSaved}
-                  />
-                )}
-              </section>
-            );
-          })}
-        </div>
+                返回选择
+              </Button>
+            </div>
+            {visited.map((provider) => {
+              const remote = isRemoteProtocol(provider);
+              return (
+                <section
+                  key={provider}
+                  id={`storage-panel-${provider}`}
+                  data-storage-detail-panel="true"
+                  hidden={selected !== provider}
+                  aria-labelledby={`storage-heading-${provider}`}
+                  className="flex flex-col gap-3"
+                >
+                  <div className="flex items-center justify-between gap-2 border-b border-subtle pb-2.5">
+                    <h3
+                      id={`storage-heading-${provider}`}
+                      className="text-[14px] font-semibold text-primary"
+                    >
+                      {remote
+                        ? remoteProtocols[provider].name
+                        : s3Providers[provider].name}
+                    </h3>
+                    <Button
+                      variant="ghost"
+                      size="xs"
+                      disabled={busy}
+                      leadingIcon={<ChevronLeft size={13} strokeWidth={1.75} />}
+                      onClick={back}
+                    >
+                      切换协议
+                    </Button>
+                  </div>
+                  {remote ? (
+                    <RemoteForm
+                      protocol={provider}
+                      embedded
+                      externalBusy={mutation.isPending}
+                      onBusyChange={setProviderBusy}
+                      onClose={back}
+                      onSaved={onSaved}
+                    />
+                  ) : (
+                    <S3Form
+                      provider={provider}
+                      embedded
+                      externalBusy={mutation.isPending}
+                      onBusyChange={setProviderBusy}
+                      onClose={back}
+                      onSaved={onSaved}
+                    />
+                  )}
+                </section>
+              );
+            })}
+          </DialogBody>
+        ) : null}
       </div>
-    </Modal>
+
+      {!selected ? (
+        <DialogFooter>
+          <Button variant="secondary" disabled={busy} onClick={onClose}>
+            取消
+          </Button>
+        </DialogFooter>
+      ) : null}
+    </Dialog>
   );
 }

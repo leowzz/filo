@@ -1,23 +1,44 @@
 import {
   ArrowDownUp,
   CircleCheck,
+  CircleMinus,
   CircleX,
-  LoaderCircle,
   FileSymlink,
   FolderOpen,
+  Loader2,
   X,
 } from "lucide-react";
 import { Fragment, useEffect, useId, useRef, useState } from "react";
-import { FloatingNotice } from "./FloatingNotice";
+import {
+  Badge,
+  Button,
+  cn,
+  EmptyState,
+  IconButton,
+  Popover,
+  toast,
+  type BadgeTone,
+} from "@/ui";
 import { api, errorMessage } from "./api";
-import { activeTransfer, type TransferJob, type Volume } from "./types";
 import { TransferProgress } from "./TransferProgress";
 import {
   sortTransfers,
   transferDirection,
+  transferPercent,
   transferStateLabels,
   transferSummary,
 } from "./transferPresentation";
+import { activeTransfer, type TransferJob, type Volume } from "./types";
+
+function stateBadgeTone(state: TransferJob["state"]): BadgeTone {
+  if (state === "completed") return "success";
+  if (state === "verifying") return "warning";
+  if (state === "failed" || state === "cancelled" || state === "interrupted") {
+    return "danger";
+  }
+  if (state === "running") return "accent";
+  return "neutral";
+}
 
 export function TransferTasksMenu({
   jobs,
@@ -40,37 +61,19 @@ export function TransferTasksMenu({
   onViewAll: () => void;
   onOpenDirectory: (job: TransferJob) => Promise<string | null | void>;
 }) {
-  const [toast, setToast] = useState<{ message: string } | null>(null);
-  useEffect(() => {
-    if (!toast) return;
-    const timer = window.setTimeout(() => setToast(null), 4500);
-    return () => window.clearTimeout(timer);
-  }, [toast]);
-  const [pendingAction, setPendingAction] = useState<string | null>(null);
-  async function openResult(job: TransferJob, directory: boolean) {
-    setToast(null);
-    setPendingAction(job.id);
-    try {
-      const notice = directory
-        ? await onOpenDirectory(job)
-        : await api.openTransferFile(job.id, false);
-      if (notice) setToast({ message: notice });
-    } catch (error) {
-      setToast({ message: errorMessage(error) });
-    } finally {
-      setPendingAction(null);
-    }
-  }
   const [open, setOpen] = useState(false);
+  const [pendingAction, setPendingAction] = useState<string | null>(null);
   const [highlightedTransfer, setHighlightedTransfer] = useState<number | null>(
     null,
   );
-  const revealedTransfer = useRef<number | null>(null);
-  const list = useRef<HTMLDivElement>(null);
-  const ref = useRef<HTMLDivElement>(null);
-  const trigger = useRef<HTMLButtonElement>(null);
-  const closeButton = useRef<HTMLButtonElement>(null);
-  const id = useId();
+  const announcedTransferRef = useRef<number | null>(null);
+  const prevStateByIdRef = useRef<Map<string, TransferJob["state"]> | null>(
+    null,
+  );
+  const onViewAllRef = useRef(onViewAll);
+  onViewAllRef.current = onViewAll;
+  const popoverId = useId();
+
   const { active, running, label: summary } = transferSummary(jobs);
   const uploading = active.filter(
     (job) =>
@@ -82,6 +85,7 @@ export function TransferTasksMenu({
       transferDirection(job, volumes, uploadIds) === "download" &&
       job.state !== "queued",
   ).length;
+
   const label = active.length
     ? !running
       ? `等待中 ${active.length}`
@@ -91,6 +95,19 @@ export function TransferTasksMenu({
           ? `下载中 ${downloading}`
           : `传输中 ${running}`
     : "传输任务";
+
+  const aggregatePercent = (() => {
+    const runningJobs = active.filter((job) => job.state !== "queued");
+    if (runningJobs.length === 0) return null;
+    const percents = runningJobs
+      .map(transferPercent)
+      .filter((value): value is number => value !== undefined);
+    if (percents.length === 0) return null;
+    return Math.round(
+      percents.reduce((sum, value) => sum + value, 0) / percents.length,
+    );
+  })();
+
   const recent = sortTransfers(jobs);
   const batchIds = new Set(recentTransfer?.jobIds ?? []);
   const batchJobs = recent
@@ -105,136 +122,197 @@ export function TransferTasksMenu({
   const visible = [
     ...batchJobs,
     ...otherJobs.filter(activeTransfer),
-    ...otherJobs.filter((job) => !activeTransfer(job)).slice(0, 3),
+    ...otherJobs.filter((job) => !activeTransfer(job)).slice(0, 4),
   ];
 
+  // Non-blocking toast + subtle highlight when a new transfer starts — NEVER steals focus or force-opens popover.
   useEffect(() => {
     if (!recentTransfer) return;
-    if (revealedTransfer.current !== recentTransfer.id) {
-      revealedTransfer.current = recentTransfer.id;
-      setOpen(true);
-      if (list.current) list.current.scrollTop = 0;
+    if (announcedTransferRef.current !== recentTransfer.id) {
+      announcedTransferRef.current = recentTransfer.id;
+      const count = recentTransfer.jobIds.length;
+      toast.info(count > 1 ? `已开始 ${count} 项传输任务` : "已开始传输任务", {
+        id: `transfer-batch-${recentTransfer.id}`,
+        description: "可在右上角状态栏或传输任务页面查看实时进度",
+        action: {
+          label: "查看全部",
+          onClick: () => onViewAllRef.current(),
+        },
+      });
     }
     setHighlightedTransfer(recentTransfer.id);
-    const timer = window.setTimeout(() => setHighlightedTransfer(null), 6000);
+    const timer = window.setTimeout(() => setHighlightedTransfer(null), 5000);
     return () => window.clearTimeout(timer);
   }, [recentTransfer]);
 
+  // Surface terminal transitions (completed / failed) via non-blocking toast without stealing focus.
   useEffect(() => {
-    if (!open) return;
-    closeButton.current?.focus();
-    const dismiss = (event: PointerEvent) => {
+    if (prevStateByIdRef.current === null) {
+      prevStateByIdRef.current = new Map(jobs.map((job) => [job.id, job.state]));
+      return;
+    }
+
+    const prev = prevStateByIdRef.current;
+    for (const job of jobs) {
+      const previousState = prev.get(job.id);
       if (
-        event.target instanceof Node &&
-        !ref.current?.contains(event.target) &&
-        !(
-          event.target instanceof Element &&
-          event.target.closest("#floating-notices")
-        )
-      )
-        setOpen(false);
-    };
-    const escape = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        setOpen(false);
-        trigger.current?.focus();
+        previousState &&
+        previousState !== job.state &&
+        ["queued", "running", "verifying"].includes(previousState)
+      ) {
+        const name = job.source.logical_path.split("/").at(-1) ?? "文件";
+        if (job.state === "completed") {
+          toast.success(`传输完成 · ${name}`, {
+            id: `transfer-done-${job.id}`,
+          });
+        } else if (job.state === "failed") {
+          toast.error(`传输失败 · ${name}`, {
+            id: `transfer-fail-${job.id}`,
+            description: job.error_message ?? undefined,
+            action: {
+              label: "查看任务",
+              onClick: () => onViewAllRef.current(),
+            },
+          });
+        }
       }
-    };
-    window.addEventListener("pointerdown", dismiss);
-    window.addEventListener("keydown", escape);
-    return () => {
-      window.removeEventListener("pointerdown", dismiss);
-      window.removeEventListener("keydown", escape);
-    };
-  }, [open]);
+      prev.set(job.id, job.state);
+    }
+  }, [jobs]);
+
+  async function openResult(job: TransferJob, directory: boolean) {
+    setPendingAction(job.id);
+    try {
+      const notice = directory
+        ? await onOpenDirectory(job)
+        : await api.openTransferFile(job.id, false);
+      if (notice) {
+        toast.info(notice);
+      }
+    } catch (failure) {
+      toast.error("打开失败", { description: errorMessage(failure) });
+    } finally {
+      setPendingAction(null);
+    }
+  }
+
+  const triggerButton = (
+    <button
+      type="button"
+      aria-label={label}
+      title={label}
+      aria-expanded={open}
+      aria-controls={open ? popoverId : undefined}
+      aria-haspopup="dialog"
+      className={cn(
+        "relative inline-flex h-7 cursor-pointer items-center gap-1.5 overflow-hidden rounded-[var(--radius-sm)] border px-2 text-[12px] font-medium leading-none select-none transition-[background-color,border-color,color,box-shadow] duration-[var(--duration-fast)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-ring)]",
+        active.length > 0
+          ? "border-[var(--accent)]/30 bg-accent-soft text-accent-text hover:border-[var(--accent)]/50"
+          : open
+            ? "border-strong bg-active text-primary"
+            : "border-transparent bg-transparent text-secondary hover:bg-hover hover:text-primary",
+        highlighting && "ring-2 ring-[var(--accent-ring)]",
+      )}
+    >
+      {active.length > 0 ? (
+        <Loader2
+          size={14}
+          strokeWidth={2}
+          aria-hidden="true"
+          className="shrink-0 animate-spin text-accent"
+        />
+      ) : (
+        <ArrowDownUp
+          size={15}
+          strokeWidth={1.75}
+          aria-hidden="true"
+          className="shrink-0"
+        />
+      )}
+      {active.length > 0 ? (
+        <span className="whitespace-nowrap tabular-nums">{label}</span>
+      ) : null}
+      {active.length > 0 && aggregatePercent !== null ? (
+        <span
+          aria-hidden="true"
+          style={{ width: `${aggregatePercent}%` }}
+          className="pointer-events-none absolute bottom-0 left-0 h-[2px] bg-accent transition-[width] duration-200"
+        />
+      ) : null}
+    </button>
+  );
 
   return (
-    <div
-      className="transfer-tasks"
-      ref={ref}
-      onBlur={(event) => {
-        // Internal text and mouse-clicked buttons in macOS WebKit can blur
-        // without a new focus target. Outside pointer clicks are handled above.
-        if (
-          event.relatedTarget instanceof Node &&
-          !event.currentTarget.contains(event.relatedTarget) &&
-          !(
-            event.relatedTarget instanceof Element &&
-            event.relatedTarget.closest("#floating-notices")
-          )
-        )
-          setOpen(false);
-      }}
+    <Popover
+      open={open}
+      onOpenChange={setOpen}
+      trigger={triggerButton}
+      side="bottom"
+      align="end"
+      sideOffset={6}
+      className="w-[372px] max-w-[calc(100vw-24px)] overflow-hidden p-0"
     >
-      {toast && (
-        <FloatingNotice key={toast.message} onDismiss={() => setToast(null)}>
-          {toast.message}
-        </FloatingNotice>
-      )}
-      <button
-        ref={trigger}
-        className={`icon-button transfer-tasks-trigger ${active.length ? "is-active" : ""} ${open ? "on" : ""} ${highlighting ? "is-highlighted" : ""}`}
-        aria-label={label}
-        title={label}
-        aria-expanded={open}
-        aria-controls={open ? id : undefined}
-        aria-haspopup="dialog"
-        onClick={() => setOpen((value) => !value)}
+      <section
+        id={popoverId}
+        role="dialog"
+        aria-label="传输任务列表"
+        className="flex flex-col"
       >
-        {active.length ? (
-          <LoaderCircle size={18} className="spin" />
-        ) : (
-          <ArrowDownUp size={18} />
-        )}
-        {active.length > 0 && <span>{label}</span>}
-      </button>
-      {open && (
-        <section
-          className="transfer-tasks-popover"
-          id={id}
-          role="dialog"
-          aria-label="传输任务列表"
-        >
-          <div className="transfer-tasks-header">
-            <h2>传输记录</h2>
-            <span className="muted">
-              {active.length ? summary : "最近任务"}
+        <div className="flex items-center justify-between gap-2 border-b border-subtle px-3.5 py-2.5">
+          <div className="flex min-w-0 items-center gap-2">
+            <h2 className="text-[13px] font-semibold text-primary">传输任务</h2>
+            <span className="truncate text-[11px] text-muted tabular-nums">
+              {active.length > 0 ? summary : "最近记录"}
             </span>
-            <button
-              ref={closeButton}
-              className="icon-button"
-              aria-label="关闭任务列表"
-              onClick={() => {
-                setOpen(false);
-                trigger.current?.focus();
-              }}
-            >
-              <X size={16} />
-            </button>
           </div>
-          {error && (
-            <FloatingNotice>
-              无法刷新任务列表 <button onClick={onRetry}>重试</button>
-            </FloatingNotice>
-          )}
-          {loading && jobs.length === 0 && (
-            <p className="transfer-tasks-message muted">正在读取任务…</p>
-          )}
-          {!loading && !error && jobs.length === 0 && (
-            <p className="transfer-tasks-message muted">
-              暂无传输任务，上传或下载后可在这里查看进度。
-            </p>
-          )}
-          <div className="transfer-tasks-list" ref={list}>
-            {batchJobs.length > 0 && (
-              <p
-                className={`transfer-batch-label ${highlighting ? "is-highlighted" : ""}`}
+          <IconButton
+            aria-label="关闭任务列表"
+            size="xs"
+            variant="ghost"
+            onClick={() => setOpen(false)}
+          >
+            <X size={14} strokeWidth={1.75} />
+          </IconButton>
+        </div>
+
+        {error ? (
+          <div
+            role="alert"
+            className="flex items-center justify-between gap-2 border-b border-subtle bg-danger-soft px-3.5 py-2 text-[12px] text-danger"
+          >
+            <span>无法刷新任务列表</span>
+            <Button size="xs" variant="secondary" onClick={onRetry}>
+              重试
+            </Button>
+          </div>
+        ) : null}
+
+        {loading && jobs.length === 0 ? (
+          <div className="flex items-center justify-center gap-2 px-4 py-8 text-[12px] text-muted">
+            <Loader2 size={14} className="animate-spin" />
+            <span>正在读取任务…</span>
+          </div>
+        ) : !error && jobs.length === 0 ? (
+          <EmptyState
+            compact
+            icon={<ArrowDownUp size={18} strokeWidth={1.6} />}
+            title="暂无传输任务"
+            description="上传、下载或复制文件后可在这里查看实时进度。"
+          />
+        ) : (
+          <div className="max-h-[340px] divide-y divide-subtle overflow-y-auto">
+            {batchJobs.length > 0 ? (
+              <div
                 role="status"
+                className={cn(
+                  "bg-subtle/60 px-3.5 py-1.5 text-[11px] font-medium text-secondary",
+                  highlighting && "bg-accent-soft text-accent-text",
+                )}
               >
                 本次传输 · {batchJobs.length} 项
-              </p>
-            )}
+              </div>
+            ) : null}
+
             {visible.map((job, index) => {
               const direction = transferDirection(job, volumes, uploadIds);
               const operation =
@@ -244,88 +322,124 @@ export function TransferTasksMenu({
                     ? "下载"
                     : job.kind === "move"
                       ? "移动"
-                      : "传输";
-              const name = (
-                direction === "download" ? job.destination : job.source
-              ).logical_path
-                .split("/")
-                .at(-1);
+                      : "复制";
+              const name =
+                (direction === "download" ? job.destination : job.source)
+                  .logical_path.split("/")
+                  .at(-1) ?? "";
+              const isHighlighted = highlighting && batchIds.has(job.id);
+
               return (
                 <Fragment key={job.id}>
-                  {batchJobs.length > 0 && index === batchJobs.length && (
-                    <p className="transfer-batch-label">其他任务</p>
-                  )}
+                  {batchJobs.length > 0 && index === batchJobs.length ? (
+                    <div className="bg-subtle/60 px-3.5 py-1.5 text-[11px] font-medium text-muted">
+                      其他任务
+                    </div>
+                  ) : null}
                   <article
-                    className={`transfer-item ${highlighting && batchIds.has(job.id) ? "is-highlighted" : ""}`}
                     data-transfer-id={job.id}
+                    className={cn(
+                      "flex flex-col gap-1.5 px-3.5 py-2.5 transition-colors hover:bg-hover",
+                      isHighlighted && "bg-accent-soft/45",
+                    )}
                   >
-                    <div className="transfer-heading">
+                    <div className="flex items-center gap-2">
                       {activeTransfer(job) ? (
-                        <LoaderCircle size={16} className="spin" />
+                        <Loader2
+                          size={14}
+                          strokeWidth={2}
+                          className="shrink-0 animate-spin text-accent"
+                        />
                       ) : job.state === "completed" ? (
-                        <CircleCheck size={16} />
+                        <CircleCheck
+                          size={14}
+                          strokeWidth={1.75}
+                          className="shrink-0 text-success"
+                        />
+                      ) : job.state === "skipped" ? (
+                        <CircleMinus
+                          size={14}
+                          strokeWidth={1.75}
+                          className="shrink-0 text-muted"
+                        />
                       ) : (
-                        <CircleX size={16} />
+                        <CircleX
+                          size={14}
+                          strokeWidth={1.75}
+                          className="shrink-0 text-danger"
+                        />
                       )}
-                      <strong title={name}>{name}</strong>
-                      <span className={`transfer-state ${job.state}`}>
+                      <span
+                        title={name}
+                        className="min-w-0 flex-1 truncate text-[12px] font-medium text-primary"
+                      >
+                        {name}
+                      </span>
+                      <Badge size="xs" tone={stateBadgeTone(job.state)}>
                         {job.state === "running"
                           ? `${operation}中`
                           : transferStateLabels[job.state]}
-                      </span>
-                      {direction === "download" &&
-                        job.state === "completed" && (
-                          <div className="transfer-item-actions">
-                            <button
-                              className="icon-button"
-                              disabled={pendingAction !== null}
-                              title="打开文件"
-                              aria-label="打开文件"
-                              onClick={() => void openResult(job, false)}
-                            >
-                              <FileSymlink size={14} />
-                            </button>
-                            <button
-                              className="icon-button"
-                              disabled={pendingAction !== null}
-                              title="所在目录"
-                              aria-label="所在目录"
-                              onClick={() => void openResult(job, true)}
-                            >
-                              <FolderOpen size={14} />
-                            </button>
-                          </div>
-                        )}
+                      </Badge>
+                      {direction === "download" && job.state === "completed" ? (
+                        <div className="flex shrink-0 items-center gap-0.5">
+                          <IconButton
+                            size="xs"
+                            variant="ghost"
+                            aria-label="打开文件"
+                            tooltip="打开文件"
+                            disabled={pendingAction !== null}
+                            onClick={() => void openResult(job, false)}
+                          >
+                            <FileSymlink size={13} strokeWidth={1.75} />
+                          </IconButton>
+                          <IconButton
+                            size="xs"
+                            variant="ghost"
+                            aria-label="打开所在目录"
+                            tooltip="打开所在目录"
+                            disabled={pendingAction !== null}
+                            onClick={() => void openResult(job, true)}
+                          >
+                            <FolderOpen size={13} strokeWidth={1.75} />
+                          </IconButton>
+                        </div>
+                      ) : null}
                     </div>
                     <TransferProgress
+                      compact
                       showSpeed
                       job={job}
                       operation={operation}
                     />
-                    {job.error_message && (
+                    {job.error_message ? (
                       <p
-                        className="error-text transfer-tasks-error"
                         title={job.error_message}
+                        className="truncate text-[11px] text-danger"
                       >
                         {job.error_message}
                       </p>
-                    )}
+                    ) : null}
                   </article>
                 </Fragment>
               );
             })}
           </div>
-          <button
-            className="transfer-tasks-all"
+        )}
+
+        <div className="border-t border-subtle bg-canvas/50 p-2">
+          <Button
+            variant="subtle"
+            size="sm"
+            fullWidth
             onClick={() => {
               setOpen(false);
               onViewAll();
             }}
           >
             查看全部任务
-          </button>
-        </section>
-      )}
-    </div>
+          </Button>
+        </div>
+      </section>
+    </Popover>
   );
 }

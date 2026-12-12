@@ -1,10 +1,19 @@
-import { CheckCircle2, ChevronDown, Link2 } from "lucide-react";
-import { useEffect, useState, type CSSProperties } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { CheckCircle2, ChevronDown, Link2 } from "lucide-react";
+import { useEffect, useState } from "react";
+import { queryKeys } from "@/lib/queryKeys";
+import {
+  Badge,
+  Button,
+  Checkbox,
+  Dialog,
+  DialogBody,
+  DialogFooter,
+  Input,
+  Select,
+} from "@/ui";
 import { api, errorMessage } from "./api";
-import { Modal, RequiredMark } from "./components";
-import { useBrowser } from "./store";
-import type { Connection, S3Input, S3Provider, Volume } from "./types";
+import { RequiredMark } from "./components";
 import {
   cloudEndpoint,
   cloudRegions,
@@ -13,6 +22,8 @@ import {
   validEndpoint,
   type EndpointMode,
 } from "./s3Providers";
+import { useBrowser } from "./store";
+import type { Connection, S3Input, S3Provider, Volume } from "./types";
 
 export function S3StorageDialog({
   provider = "generic",
@@ -26,25 +37,45 @@ export function S3StorageDialog({
   onSaved: (volume: Omit<Volume, "capabilities">) => void;
 }) {
   const connections = useQuery({
-    queryKey: ["connections"],
+    queryKey: queryKeys.connections(),
     queryFn: api.connections,
+    enabled: Boolean(volume),
   });
   const connection = connections.data?.find(
     (c) => c.id === volume?.connection_id,
   );
-  if (volume && !connection)
+
+  if (volume && !connection) {
     return (
-      <Modal title="编辑 S3 连接" onClose={onClose}>
-        <p>
-          {connections.isError
-            ? errorMessage(connections.error)
-            : "正在读取连接…"}
-        </p>
-        {connections.isError && (
-          <button onClick={() => void connections.refetch()}>重试</button>
-        )}
-      </Modal>
+      <Dialog open onClose={onClose} title="编辑 S3 连接" size="sm">
+        <DialogBody className="flex flex-col gap-3">
+          <p
+            role={connections.isError ? "alert" : "status"}
+            className={
+              connections.isError
+                ? "rounded-[var(--radius-sm)] border border-[var(--danger)]/25 bg-danger-soft px-3 py-2 text-[12px] text-danger"
+                : "text-[13px] text-secondary"
+            }
+          >
+            {connections.isError
+              ? errorMessage(connections.error)
+              : "正在读取连接…"}
+          </p>
+        </DialogBody>
+        <DialogFooter>
+          <Button variant="secondary" onClick={onClose}>
+            关闭
+          </Button>
+          {connections.isError ? (
+            <Button variant="primary" onClick={() => void connections.refetch()}>
+              重试
+            </Button>
+          ) : null}
+        </DialogFooter>
+      </Dialog>
     );
+  }
+
   return (
     <S3Form
       provider={connection?.config.provider ?? provider}
@@ -108,6 +139,7 @@ export function S3Form({
   const [secretKey, setSecretKey] = useState("");
   const [token, setToken] = useState("");
   const [tested, setTested] = useState(false);
+
   const effectiveEndpoint =
     cloud && addressMode !== "custom"
       ? cloudEndpoint(provider, region, addressMode === "internal")
@@ -115,6 +147,7 @@ export function S3Form({
   const endpointValid =
     (!effectiveEndpoint && provider === "generic") ||
     validEndpoint(effectiveEndpoint);
+
   const input: S3Input = {
     name: name.trim(),
     config: {
@@ -134,377 +167,415 @@ export function S3Form({
         }
       : null,
   };
+
   const test = useMutation({
     mutationFn: () => api.testS3(volume?.id ?? null, input),
     onMutate: () => setTested(false),
     onSuccess: () => setTested(true),
   });
+
   const save = useMutation({
     mutationFn: () => api.saveS3(volume?.id ?? null, input),
     onSuccess: async (saved) => {
       if (volume) {
-        await client.cancelQueries({ queryKey: ["entries", volume.id] });
+        await client.cancelQueries({
+          queryKey: queryKeys.entriesVolume(volume.id),
+        });
         useBrowser.getState().resetVolumeRoot(volume.id);
-        client.removeQueries({ queryKey: ["entries", volume.id] });
+        client.removeQueries({ queryKey: queryKeys.entriesVolume(volume.id) });
       }
       await Promise.all([
-        client.invalidateQueries({ queryKey: ["volumes"] }),
-        client.invalidateQueries({ queryKey: ["connections"] }),
+        client.invalidateQueries({ queryKey: queryKeys.volumes() }),
+        client.invalidateQueries({ queryKey: queryKeys.connections() }),
       ]);
       onSaved(saved);
     },
   });
+
   const pending = save.isPending || test.isPending;
   const busy = pending || externalBusy;
+
   useEffect(() => {
     onBusyChange?.(pending);
   }, [pending, onBusyChange]);
-  const valid =
+
+  const valid = Boolean(
     name.trim() &&
-    region.trim() &&
-    endpointValid &&
-    bucket.trim() &&
-    (!replaceCredentials || (accessKey && secretKey));
-  const form = (
-    <form
-      onChange={() => {
-        setTested(false);
-        test.reset();
-        save.reset();
-      }}
-      onSubmit={(e) => {
-        e.preventDefault();
-        if (valid && !busy) save.mutate();
-      }}
-    >
-      <fieldset className="connection-fields s3-fields" disabled={busy}>
-        <label className="field-label">
-          <span>
+      region.trim() &&
+      endpointValid &&
+      bucket.trim() &&
+      (!replaceCredentials || (accessKey && secretKey)),
+  );
+
+  const isGeneratedEndpoint = cloud && addressMode !== "custom";
+
+  const formFields = (
+    <div className="flex flex-col gap-3.5">
+      <fieldset
+        disabled={busy}
+        className="m-0 flex flex-col gap-3.5 border-0 p-0"
+      >
+        <div className="flex flex-col gap-1.5">
+          <label className="text-[12px] font-medium text-primary">
             连接名称
             <RequiredMark />
-          </span>
-          <input
-            autoFocus={!embedded}
-            className="text-input"
+          </label>
+          <Input
+            data-autofocus={!embedded ? "true" : undefined}
             value={name}
             onChange={(e) => setName(e.target.value)}
             placeholder={`例如：${provider === "rustfs" ? "本机 RustFS" : "项目文件"}`}
             required
             maxLength={100}
           />
-        </label>
-        {cloud && (
-          <>
-            <div className="s3-region-access-row">
-              <div>
-                <label className="field-label">
-                  <span>
-                    地域
-                    <RequiredMark />
-                  </span>
-                  <span className="s3-select-control">
-                    <select
-                      className="text-input"
-                      value={customRegion ? "custom" : region}
-                      onChange={(e) => {
-                        setCustomRegion(e.target.value === "custom");
-                        if (e.target.value !== "custom")
-                          setRegion(e.target.value);
-                      }}
-                    >
-                      {regions.map(([id, label]) => (
-                        <option key={id} value={id}>
-                          {label} · {id}
-                        </option>
-                      ))}
-                      <option value="custom">其他地域（手动填写）</option>
-                    </select>
-                    <ChevronDown size={14} aria-hidden="true" />
-                  </span>
+        </div>
+
+        {cloud ? (
+          <div className="flex flex-col gap-3">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div className="flex flex-col gap-1.5">
+                <label className="text-[12px] font-medium text-primary">
+                  地域
+                  <RequiredMark />
                 </label>
-                {customRegion && (
-                  <label className="field-label">
-                    <span>
-                      地域 ID
-                      <RequiredMark />
-                    </span>
-                    <input
-                      className="text-input"
-                      value={region}
-                      onChange={(e) => setRegion(e.target.value)}
-                      required
-                    />
-                  </label>
-                )}
-              </div>
-              <label className="field-label">
-                访问方式
-                <span className="s3-select-control">
-                  <select
-                    className="text-input"
-                    value={addressMode}
-                    onChange={(e) =>
-                      setAddressMode(e.target.value as EndpointMode)
+                <Select
+                  value={customRegion ? "custom" : region}
+                  onChange={(e) => {
+                    setCustomRegion(e.target.value === "custom");
+                    if (e.target.value !== "custom") {
+                      setRegion(e.target.value);
                     }
-                  >
-                    <option value="public">公网访问</option>
-                    <option value="internal">内网访问</option>
-                    <option value="custom">自定义访问地址</option>
-                  </select>
-                  <ChevronDown size={14} aria-hidden="true" />
-                </span>
-              </label>
+                  }}
+                  options={[
+                    ...regions.map(([id, label]) => ({
+                      value: id,
+                      label: `${label} · ${id}`,
+                    })),
+                    { value: "custom", label: "其他地域（手动填写）" },
+                  ]}
+                />
+              </div>
+
+              <div className="flex flex-col gap-1.5">
+                <label className="text-[12px] font-medium text-primary">
+                  访问方式
+                </label>
+                <Select
+                  value={addressMode}
+                  onChange={(e) =>
+                    setAddressMode(e.target.value as EndpointMode)
+                  }
+                  options={[
+                    { value: "public", label: "公网访问" },
+                    { value: "internal", label: "内网访问" },
+                    { value: "custom", label: "自定义访问地址" },
+                  ]}
+                />
+              </div>
             </div>
-            {addressMode === "internal" && (
-              <p className="field-help">
+
+            {customRegion ? (
+              <div className="flex flex-col gap-1.5">
+                <label className="text-[12px] font-medium text-primary">
+                  地域 ID
+                  <RequiredMark />
+                </label>
+                <Input
+                  mono
+                  value={region}
+                  onChange={(e) => setRegion(e.target.value)}
+                  required
+                />
+              </div>
+            ) : null}
+
+            {addressMode === "internal" ? (
+              <p className="text-[11px] text-muted">
                 需要处于该地域可访问存储服务的内网环境。
               </p>
-            )}
-          </>
-        )}
-        <label className="field-label">
-          <span className="s3-endpoint-label">
-            <span>
+            ) : null}
+          </div>
+        ) : null}
+
+        <div className="flex flex-col gap-1.5">
+          <div className="flex items-center justify-between gap-2">
+            <label className="text-[12px] font-medium text-primary">
               访问地址（Endpoint）
               {provider === "generic" ? "（可选）" : <RequiredMark />}
-            </span>
-            {cloud && addressMode !== "custom" && (
-              <span className="s3-auto-badge">自动生成</span>
-            )}
-          </span>
-          <span
-            className={`s3-endpoint-control${cloud && addressMode !== "custom" ? " is-generated" : ""}`}
-          >
-            <Link2 size={15} aria-hidden="true" />
-            <input
-              className="text-input"
-              value={effectiveEndpoint}
-              readOnly={cloud && addressMode !== "custom"}
-              onChange={(e) => setEndpoint(e.target.value)}
-              placeholder={
-                provider === "generic"
-                  ? "留空使用 AWS S3"
-                  : "https://s3.example.com"
-              }
-              required={provider !== "generic"}
-              aria-invalid={!endpointValid}
-            />
-          </span>
-          {(!cloud || addressMode === "custom") && (
-            <span className="field-help s3-input-help">
+            </label>
+            {isGeneratedEndpoint ? (
+              <Badge size="xs" tone="accent">
+                自动生成
+              </Badge>
+            ) : null}
+          </div>
+          <Input
+            mono
+            value={effectiveEndpoint}
+            readOnly={isGeneratedEndpoint}
+            error={Boolean(effectiveEndpoint && !endpointValid)}
+            prefix={<Link2 size={14} strokeWidth={1.75} />}
+            containerClassName={isGeneratedEndpoint ? "bg-subtle/60" : undefined}
+            onChange={(e) => setEndpoint(e.target.value)}
+            placeholder={
+              provider === "generic"
+                ? "留空使用 AWS S3"
+                : "https://s3.example.com"
+            }
+            required={provider !== "generic"}
+          />
+          {!isGeneratedEndpoint ? (
+            <p className="text-[11px] text-muted">
               {provider === "rustfs"
                 ? "填写 S3 API 地址，默认端口 9000；不是控制台的 9001 端口。"
                 : "填写完整 HTTP(S) 服务地址，不含 Bucket、路径或访问密钥。"}
-            </span>
-          )}
-        </label>
-        {effectiveEndpoint && !endpointValid && (
-          <p className="error-text">
-            请填写完整的 HTTP(S) 地址，仅包含主机和端口。
-          </p>
-        )}
-        {provider === "generic" && (
-          <label className="field-label">
-            <span>
-              地域（Region）
+            </p>
+          ) : null}
+          {effectiveEndpoint && !endpointValid ? (
+            <p className="text-[12px] text-danger">
+              请填写完整的 HTTP(S) 地址，仅包含主机和端口。
+            </p>
+          ) : null}
+        </div>
+
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          {provider === "generic" ? (
+            <div className="flex flex-col gap-1.5">
+              <label className="text-[12px] font-medium text-primary">
+                地域（Region）
+                <RequiredMark />
+              </label>
+              <Input
+                mono
+                value={region}
+                onChange={(e) => setRegion(e.target.value)}
+                required
+              />
+            </div>
+          ) : null}
+
+          <div className="flex flex-col gap-1.5">
+            <label className="text-[12px] font-medium text-primary">
+              存储桶（Bucket）
               <RequiredMark />
-            </span>
-            <input
-              className="text-input"
-              value={region}
-              onChange={(e) => setRegion(e.target.value)}
+            </label>
+            <Input
+              mono
+              value={bucket}
+              onChange={(e) => setBucket(e.target.value)}
+              placeholder="已有存储桶的名称"
               required
             />
-          </label>
-        )}
-        <label className="field-label">
-          <span>
-            存储桶（Bucket）
-            <RequiredMark />
-          </span>
-          <input
-            className="text-input"
-            value={bucket}
-            onChange={(e) => setBucket(e.target.value)}
-            placeholder="已有存储桶的名称"
-            required
-          />
-        </label>
-        {volume && (
-          <label className="checkbox-label">
-            <input
-              type="checkbox"
-              checked={replaceCredentials}
-              onChange={(e) => setReplaceCredentials(e.target.checked)}
-            />
-            更换访问凭据
-          </label>
-        )}
-        {replaceCredentials && (
-          <>
-            <label className="field-label">
-              <span>
-                Access Key ID
-                <RequiredMark />
-              </span>
-              <input
-                className="text-input"
-                autoComplete="off"
-                value={accessKey}
-                onChange={(e) => setAccessKey(e.target.value)}
-                required
-              />
+          </div>
+
+          <div className="flex flex-col gap-1.5">
+            <label className="text-[12px] font-medium text-primary">
+              目录前缀（Prefix，可选）
             </label>
-            <label className="field-label">
-              <span>
-                {provider === "oss" ? "AccessKey Secret" : "Secret Access Key"}
-                <RequiredMark />
-              </span>
-              <input
+            <Input
+              mono
+              value={prefix}
+              onChange={(e) => setPrefix(e.target.value)}
+              placeholder="例如 backups/photos"
+            />
+          </div>
+        </div>
+
+        {volume ? (
+          <Checkbox
+            checked={replaceCredentials}
+            onCheckedChange={setReplaceCredentials}
+            label="更换访问凭据"
+          />
+        ) : null}
+
+        {replaceCredentials ? (
+          <div className="flex flex-col gap-3 rounded-[var(--radius-md)] border border-subtle bg-subtle/35 p-3.5">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div className="flex flex-col gap-1.5">
+                <label className="text-[12px] font-medium text-primary">
+                  Access Key ID
+                  <RequiredMark />
+                </label>
+                <Input
+                  mono
+                  autoComplete="off"
+                  value={accessKey}
+                  onChange={(e) => setAccessKey(e.target.value)}
+                  required
+                />
+              </div>
+              <div className="flex flex-col gap-1.5">
+                <label className="text-[12px] font-medium text-primary">
+                  {provider === "oss" ? "AccessKey Secret" : "Secret Access Key"}
+                  <RequiredMark />
+                </label>
+                <Input
+                  type="password"
+                  autoComplete="new-password"
+                  value={secretKey}
+                  onChange={(e) => setSecretKey(e.target.value)}
+                  required
+                />
+              </div>
+            </div>
+            <div className="flex flex-col gap-1.5">
+              <label className="text-[12px] font-medium text-primary">
+                {provider === "oss"
+                  ? "Security Token（STS，可选）"
+                  : "Session Token（临时凭据，可选）"}
+              </label>
+              <Input
                 type="password"
-                className="text-input"
-                autoComplete="new-password"
-                value={secretKey}
-                onChange={(e) => setSecretKey(e.target.value)}
-                required
+                autoComplete="off"
+                value={token}
+                onChange={(e) => setToken(e.target.value)}
               />
-            </label>
-          </>
-        )}
-        <label className="field-label">
-          目录前缀（Prefix，可选）
-          <input
-            className="text-input"
-            value={prefix}
-            onChange={(e) => setPrefix(e.target.value)}
-            placeholder="例如 backups/photos"
-          />
-        </label>
-        {replaceCredentials && (
-          <label className="field-label">
-            {provider === "oss"
-              ? "Security Token（STS，可选）"
-              : "Session Token（临时凭据，可选）"}
-            <input
-              type="password"
-              className="text-input"
-              autoComplete="off"
-              value={token}
-              onChange={(e) => setToken(e.target.value)}
-            />
-          </label>
-        )}
-        {(provider === "generic" || provider === "rustfs") && (
+            </div>
+          </div>
+        ) : null}
+
+        {(provider === "generic" || provider === "rustfs") ? (
           <details
-            className="s3-advanced"
             open={
               provider === "rustfs" && (region !== preset.region || !pathStyle)
                 ? true
                 : undefined
             }
+            className="group rounded-[var(--radius-md)] border border-subtle bg-subtle/25 px-3.5 py-2.5"
           >
-            <summary>高级设置</summary>
-            {provider === "rustfs" && (
-              <label className="field-label">
-                <span>
-                  地域（Region）
-                  <RequiredMark />
-                </span>
-                <input
-                  className="text-input"
-                  value={region}
-                  onChange={(e) => setRegion(e.target.value)}
-                  required
-                />
-                <span className="field-help s3-input-help">
-                  默认 us-east-1，仅在服务端使用其他地域时修改。
-                </span>
-              </label>
-            )}
-            <label className="checkbox-label">
-              <input
-                type="checkbox"
-                checked={pathStyle}
-                onChange={(e) => setPathStyle(e.target.checked)}
+            <summary className="flex cursor-pointer list-none items-center justify-between text-[12px] font-medium text-secondary select-none hover:text-primary">
+              <span>高级设置</span>
+              <ChevronDown
+                size={14}
+                className="transition-transform group-open:rotate-180"
               />
-              使用路径式访问（Path Style）
-            </label>
-            <p className="field-help">
-              RustFS / MinIO 通常启用；AWS S3 通常使用虚拟主机式访问。
-            </p>
+            </summary>
+            <div className="mt-3 flex flex-col gap-3">
+              {provider === "rustfs" ? (
+                <div className="flex flex-col gap-1.5">
+                  <label className="text-[12px] font-medium text-primary">
+                    地域（Region）
+                    <RequiredMark />
+                  </label>
+                  <Input
+                    mono
+                    value={region}
+                    onChange={(e) => setRegion(e.target.value)}
+                    required
+                  />
+                  <p className="text-[11px] text-muted">
+                    默认 us-east-1，仅在服务端使用其他地域时修改。
+                  </p>
+                </div>
+              ) : null}
+              <Checkbox
+                checked={pathStyle}
+                onCheckedChange={setPathStyle}
+                label="使用路径式访问（Path Style）"
+                description="RustFS / MinIO 通常启用；AWS S3 通常使用虚拟主机式访问。"
+              />
+            </div>
           </details>
-        )}
-        <label className="checkbox-label">
-          <input
-            type="checkbox"
+        ) : null}
+
+        <div className="flex flex-col gap-1">
+          <Checkbox
             checked={readOnly}
-            onChange={(e) => setReadOnly(e.target.checked)}
+            onCheckedChange={setReadOnly}
+            label="只读访问"
+            description="凭据按设置中的保存方式处理。保存前会验证所选 Bucket / Prefix 访问权限。"
           />
-          只读访问
-        </label>
-        <p className="field-help">
-          凭据按设置中的保存方式处理。保存前会测试所选 Bucket / Prefix
-          的访问权限。
-        </p>
+        </div>
       </fieldset>
-      {(save.isError || test.isError) && (
-        <p className="error-text" role="alert">
+
+      {(save.isError || test.isError) ? (
+        <p
+          role="alert"
+          className="rounded-[var(--radius-sm)] border border-[var(--danger)]/25 bg-danger-soft px-3 py-2 text-[12px] text-danger"
+        >
           {errorMessage(save.error ?? test.error)}
         </p>
-      )}
-      {tested && (
-        <div className="s3-test-success" role="status">
-          <CheckCircle2 size={16} aria-hidden="true" />
+      ) : null}
+
+      {tested ? (
+        <div
+          role="status"
+          className="flex items-center gap-2 rounded-[var(--radius-sm)] border border-[var(--success)]/25 bg-success-soft px-3 py-2 text-[12px] text-success"
+        >
+          <CheckCircle2 size={15} strokeWidth={1.8} className="shrink-0" />
           <span>连接成功，可以访问所选 Bucket / Prefix。</span>
-          <span className="s3-test-confetti" aria-hidden="true">
-            {Array.from({ length: 18 }, (_, index) => (
-              <i
-                key={index}
-                style={
-                  {
-                    "--confetti-x": `${((index * 47) % 221) - 110}px`,
-                    "--confetti-rise": `${-35 - ((index * 19) % 50)}px`,
-                    "--confetti-spin": `${index % 2 ? 240 : -240}deg`,
-                    "--confetti-delay": `${(index % 5) * 35}ms`,
-                  } as CSSProperties
-                }
-              />
-            ))}
-          </span>
         </div>
-      )}
-      <div className="modal-footer">
-        <button
-          type="button"
-          className="secondary"
-          disabled={busy}
-          onClick={onClose}
-        >
-          {embedded ? "返回选择" : "取消"}
-        </button>
-        <button
-          type="button"
-          className="secondary"
-          disabled={!valid || busy}
-          onClick={() => test.mutate()}
-        >
-          {test.isPending ? "正在测试…" : "测试连接"}
-        </button>
-        <button className="primary" disabled={!valid || busy}>
-          {save.isPending ? "正在保存…" : "保存连接"}
-        </button>
-      </div>
-    </form>
+      ) : null}
+    </div>
   );
-  return embedded ? (
-    form
-  ) : (
-    <Modal
-      title={`${volume ? "编辑" : "添加"} ${preset.name}`}
+
+  const actions = (
+    <>
+      <Button variant="secondary" disabled={busy} onClick={onClose}>
+        {embedded ? "返回选择" : "取消"}
+      </Button>
+      <Button
+        variant="secondary"
+        loading={test.isPending}
+        disabled={!valid || busy}
+        onClick={() => test.mutate()}
+      >
+        测试连接
+      </Button>
+      <Button
+        type="submit"
+        variant="primary"
+        loading={save.isPending}
+        disabled={!valid || busy}
+      >
+        保存连接
+      </Button>
+    </>
+  );
+
+  const handleFormChange = () => {
+    setTested(false);
+    test.reset();
+    save.reset();
+  };
+
+  const handleFormSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (valid && !busy) save.mutate();
+  };
+
+  if (embedded) {
+    return (
+      <form
+        className="flex flex-col gap-4"
+        onChange={handleFormChange}
+        onSubmit={handleFormSubmit}
+      >
+        {formFields}
+        <div className="flex items-center justify-end gap-2 border-t border-subtle pt-3">
+          {actions}
+        </div>
+      </form>
+    );
+  }
+
+  return (
+    <Dialog
+      open
       onClose={onClose}
+      title={`${volume ? "编辑" : "添加"} ${preset.name}`}
+      size="lg"
       busy={busy}
     >
-      {form}
-    </Modal>
+      <form
+        className="flex min-h-0 flex-1 flex-col"
+        onChange={handleFormChange}
+        onSubmit={handleFormSubmit}
+      >
+        <DialogBody>{formFields}</DialogBody>
+        <DialogFooter>{actions}</DialogFooter>
+      </form>
+    </Dialog>
   );
 }

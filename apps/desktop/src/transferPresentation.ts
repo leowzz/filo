@@ -11,6 +11,10 @@ export const transferStateLabels: Record<TransferJob["state"], string> = {
   skipped: "已跳过",
 };
 
+export function isTerminalTransfer(job: TransferJob): boolean {
+  return !activeTransfer(job);
+}
+
 export function transferPercent(job: TransferJob): number | undefined {
   if (job.state === "completed") return 100;
   if (job.state === "queued") return 0;
@@ -20,6 +24,20 @@ export function transferPercent(job: TransferJob): number | undefined {
     0,
     Math.min(100, (job.bytes_transferred / job.bytes_total) * 100),
   );
+}
+
+export function estimateTransferEtaSeconds(
+  job: TransferJob,
+  speedBps: number | null,
+): number | null {
+  if (job.state !== "running") return null;
+  if (job.bytes_total === null || job.bytes_total <= 0) return null;
+  if (speedBps === null || !Number.isFinite(speedBps) || speedBps <= 0) {
+    return null;
+  }
+  const remaining = Math.max(0, job.bytes_total - job.bytes_transferred);
+  if (remaining === 0) return 0;
+  return remaining / speedBps;
 }
 
 export function transferSummary(jobs: TransferJob[]) {

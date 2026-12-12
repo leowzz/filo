@@ -1,10 +1,12 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Gauge, LoaderCircle } from "lucide-react";
+import { Gauge } from "lucide-react";
 import { useState } from "react";
+import { queryKeys } from "@/lib/queryKeys";
+import { Badge, Button, Input, Skeleton, toast } from "@/ui";
 import { api, errorMessage } from "./api";
 import type { TransferSettings } from "./types";
 
-const settingsKey = ["transfer-settings"];
+const settingsKey = queryKeys.transferSettings();
 
 export function TransferSettingsCard() {
   const client = useQueryClient();
@@ -14,42 +16,64 @@ export function TransferSettingsCard() {
   });
   const save = useMutation({
     mutationFn: api.saveTransferSettings,
-    onSuccess: (settings) => client.setQueryData(settingsKey, settings),
+    onSuccess: (settings) => {
+      client.setQueryData(settingsKey, settings);
+      toast.success("传输速度设置已保存");
+    },
   });
+
+  const isLimited =
+    (query.data?.upload_kib_per_second ?? 0) > 0 ||
+    (query.data?.download_kib_per_second ?? 0) > 0;
+
   return (
-    <section className="settings-card">
-      <h2>
-        <Gauge size={19} />
-        传输速度
-      </h2>
-      {query.isPending && <p role="status">正在读取设置…</p>}
-      {query.isError && (
-        <p className="error-text" role="alert">
-          {errorMessage(query.error)}{" "}
-          <button className="secondary" onClick={() => void query.refetch()}>
+    <section className="overflow-hidden rounded-[var(--radius-md)] border border-default bg-surface">
+      <div className="flex items-center justify-between gap-3 border-b border-subtle px-5 py-3">
+        <div className="flex items-center gap-2">
+          <Gauge size={15} strokeWidth={1.75} className="text-secondary" />
+          <h2 className="text-[13px] font-semibold text-primary">传输速度</h2>
+        </div>
+        {query.data ? (
+          <Badge tone={isLimited ? "accent" : "neutral"}>
+            {isLimited ? "已限速" : "不限速"}
+          </Badge>
+        ) : null}
+      </div>
+
+      {query.isPending ? (
+        <div className="flex flex-col gap-3 px-5 py-4">
+          <Skeleton className="h-3.5 w-2/5" />
+          <Skeleton className="h-3 w-2/3" />
+        </div>
+      ) : null}
+
+      {query.isError ? (
+        <div
+          role="alert"
+          className="flex items-center justify-between gap-3 px-5 py-4 text-[12px] text-danger"
+        >
+          <span>{errorMessage(query.error)}</span>
+          <Button
+            size="xs"
+            variant="secondary"
+            onClick={() => void query.refetch()}
+          >
             重试
-          </button>
-        </p>
-      )}
-      {query.data && (
+          </Button>
+        </div>
+      ) : null}
+
+      {query.data ? (
         <TransferSettingsForm
           key={JSON.stringify(query.data)}
           initial={query.data}
           pending={save.isPending}
+          saveError={save.isError ? errorMessage(save.error) : null}
+          saveSuccess={save.isSuccess}
           onChange={save.reset}
           onSave={save.mutate}
         />
-      )}
-      {save.isError && (
-        <p className="error-text" role="alert">
-          {errorMessage(save.error)}
-        </p>
-      )}
-      {save.isSuccess && (
-        <p className="transfer-settings-saved" role="status">
-          传输速度设置已保存，正在传输的任务也会应用。
-        </p>
-      )}
+      ) : null}
     </section>
   );
 }
@@ -57,11 +81,15 @@ export function TransferSettingsCard() {
 function TransferSettingsForm({
   initial,
   pending,
+  saveError,
+  saveSuccess,
   onSave,
   onChange,
 }: {
   initial: TransferSettings;
   pending: boolean;
+  saveError: string | null;
+  saveSuccess: boolean;
   onSave: (settings: TransferSettings) => void;
   onChange: () => void;
 }) {
@@ -69,79 +97,132 @@ function TransferSettingsForm({
   const [download, setDownload] = useState(
     String(initial.download_kib_per_second),
   );
-  const valid = [upload, download].every(
-    (value) => /^\d+$/.test(value) && Number(value) <= 1_048_576,
-  );
+  const uploadValid = /^\d+$/.test(upload) && Number(upload) <= 1_048_576;
+  const downloadValid = /^\d+$/.test(download) && Number(download) <= 1_048_576;
+  const valid = uploadValid && downloadValid;
+
   return (
     <form
-      className="transfer-settings-form"
       onSubmit={(event) => {
         event.preventDefault();
-        if (valid && !pending)
+        if (valid && !pending) {
           onSave({
             upload_kib_per_second: Number(upload),
             download_kib_per_second: Number(download),
           });
+        }
       }}
     >
-      <label htmlFor="upload-speed">
-        <strong>上传速度上限</strong>
-        <span className="transfer-speed-input">
-          <input
+      <div className="divide-y divide-subtle">
+        <div className="flex flex-wrap items-center justify-between gap-4 px-5 py-3.5">
+          <div className="min-w-0 flex-1">
+            <label
+              htmlFor="upload-speed"
+              className="text-[13px] font-medium text-primary"
+            >
+              上传速度上限
+            </label>
+            <p className="mt-0.5 text-[12px] text-secondary">
+              设为 0 表示不限制上传带宽。
+            </p>
+          </div>
+          <Input
             id="upload-speed"
             aria-label="上传速度上限"
             aria-describedby="transfer-speed-help"
+            size="sm"
+            mono
             type="number"
-            min="0"
-            max="1048576"
-            step="1"
+            min={0}
+            max={1_048_576}
+            step={1}
             required
-            value={upload}
+            error={!uploadValid}
             disabled={pending}
+            value={upload}
+            suffix={<span className="text-[11px] font-mono">KiB/s</span>}
+            containerClassName="w-40"
             onChange={(event) => {
               setUpload(event.target.value);
               onChange();
             }}
           />
-          <span>KiB/s</span>
-        </span>
-      </label>
-      <label htmlFor="download-speed">
-        <strong>下载速度上限</strong>
-        <span className="transfer-speed-input">
-          <input
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-4 px-5 py-3.5">
+          <div className="min-w-0 flex-1">
+            <label
+              htmlFor="download-speed"
+              className="text-[13px] font-medium text-primary"
+            >
+              下载速度上限
+            </label>
+            <p className="mt-0.5 text-[12px] text-secondary">
+              含远程读取与校验流量，本地互拷不受限制。
+            </p>
+          </div>
+          <Input
             id="download-speed"
             aria-label="下载速度上限"
             aria-describedby="transfer-speed-help"
+            size="sm"
+            mono
             type="number"
-            min="0"
-            max="1048576"
-            step="1"
+            min={0}
+            max={1_048_576}
+            step={1}
             required
-            value={download}
+            error={!downloadValid}
             disabled={pending}
+            value={download}
+            suffix={<span className="text-[11px] font-mono">KiB/s</span>}
+            containerClassName="w-40"
             onChange={(event) => {
               setDownload(event.target.value);
               onChange();
             }}
           />
-          <span>KiB/s</span>
-        </span>
-      </label>
-      {!valid && (
-        <p className="error-text" role="alert">
-          请输入 0 到 1048576 的整数。
+        </div>
+      </div>
+
+      {!valid || saveError || saveSuccess ? (
+        <div className="flex flex-col gap-2 px-5 pt-2">
+          {!valid ? (
+            <p
+              role="alert"
+              className="rounded-[var(--radius-sm)] border border-[var(--danger)]/25 bg-danger-soft px-3 py-2 text-[12px] text-danger"
+            >
+              请输入 0 到 1048576 的整数。
+            </p>
+          ) : null}
+          {saveError ? (
+            <p
+              role="alert"
+              className="rounded-[var(--radius-sm)] border border-[var(--danger)]/25 bg-danger-soft px-3 py-2 text-[12px] text-danger"
+            >
+              {saveError}
+            </p>
+          ) : null}
+          {saveSuccess ? (
+            <p
+              role="status"
+              className="rounded-[var(--radius-sm)] border border-[var(--success)]/25 bg-success-soft px-3 py-2 text-[12px] text-success"
+            >
+              传输速度设置已保存，正在进行的任务也会立即应用。
+            </p>
+          ) : null}
+        </div>
+      ) : null}
+
+      <div className="flex flex-wrap items-center justify-between gap-3 border-t border-subtle bg-canvas/50 px-5 py-3">
+        <p id="transfer-speed-help" className="text-[11px] text-muted">
+          0 为不限速，同方向任务共享带宽上限。
         </p>
-      )}
-      <div className="settings-form-footer">
-        <p className="field-help" id="transfer-speed-help">
-          0 为不限速，同向任务共享；下载含远程校验，本地互拷不受影响。
-        </p>
-        <div className="transfer-settings-actions">
-          <button
-            type="button"
-            className="secondary"
-            disabled={pending}
+        <div className="flex items-center gap-2">
+          <Button
+            variant="secondary"
+            size="sm"
+            disabled={pending || (upload === "0" && download === "0")}
             onClick={() => {
               setUpload("0");
               setDownload("0");
@@ -149,10 +230,16 @@ function TransferSettingsForm({
             }}
           >
             恢复不限速
-          </button>
-          <button className="primary" disabled={!valid || pending}>
-            {pending && <LoaderCircle size={14} className="spin" />}保存速度设置
-          </button>
+          </Button>
+          <Button
+            type="submit"
+            variant="primary"
+            size="sm"
+            loading={pending}
+            disabled={!valid}
+          >
+            保存速度设置
+          </Button>
         </div>
       </div>
     </form>

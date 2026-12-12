@@ -1,13 +1,25 @@
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  AlertTriangle,
   CheckCircle2,
-  ChevronDown,
   KeyRound,
-  LoaderCircle,
+  Loader2,
+  ShieldAlert,
 } from "lucide-react";
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { queryKeys } from "@/lib/queryKeys";
+import {
+  Button,
+  Checkbox,
+  Dialog,
+  DialogBody,
+  DialogFooter,
+  Input,
+  Select,
+  Switch,
+} from "@/ui";
 import { api, errorMessage } from "./api";
-import { Modal, RequiredMark } from "./components";
+import { RequiredMark } from "./components";
 import { useBrowser } from "./store";
 import { isRemoteProtocol, remoteProtocols } from "./StorageProvider";
 import type {
@@ -19,7 +31,6 @@ import type {
   SftpPrivateKey,
   Volume,
 } from "./types";
-import "./styles/remote-dialog.css";
 
 type RemoteVolume = Volume & {
   root: { type: "remote"; path: string };
@@ -55,7 +66,7 @@ export function RemoteStorageDialog({
   onSaved: (volume: Omit<Volume, "capabilities">) => void;
 }) {
   const connections = useQuery({
-    queryKey: ["connections"],
+    queryKey: queryKeys.connections(),
     queryFn: api.connections,
     enabled: Boolean(volume),
   });
@@ -68,34 +79,65 @@ export function RemoteStorageDialog({
       ? configuredProtocol
       : protocol;
 
-  if (volume && connections.isPending)
+  if (volume && connections.isPending) {
     return (
-      <Modal title="编辑远程连接" onClose={onClose}>
-        <p>正在读取连接…</p>
-      </Modal>
+      <Dialog open onClose={onClose} title="编辑远程连接" size="sm">
+        <DialogBody>
+          <p role="status" className="text-[13px] text-secondary">
+            正在读取连接…
+          </p>
+        </DialogBody>
+        <DialogFooter>
+          <Button variant="secondary" onClick={onClose}>
+            取消
+          </Button>
+        </DialogFooter>
+      </Dialog>
     );
-  if (volume && connections.isError)
+  }
+
+  if (volume && connections.isError) {
     return (
-      <Modal title="编辑远程连接" onClose={onClose}>
-        <p className="error-text" role="alert">
-          {errorMessage(connections.error)}
-        </p>
-        <button
-          className="secondary"
-          onClick={() => void connections.refetch()}
-        >
-          重试
-        </button>
-      </Modal>
+      <Dialog open onClose={onClose} title="编辑远程连接" size="sm">
+        <DialogBody>
+          <p
+            role="alert"
+            className="rounded-[var(--radius-sm)] border border-[var(--danger)]/25 bg-danger-soft px-3 py-2 text-[12px] text-danger"
+          >
+            {errorMessage(connections.error)}
+          </p>
+        </DialogBody>
+        <DialogFooter>
+          <Button variant="secondary" onClick={onClose}>
+            关闭
+          </Button>
+          <Button variant="primary" onClick={() => void connections.refetch()}>
+            重试
+          </Button>
+        </DialogFooter>
+      </Dialog>
     );
-  if (volume && !connection)
+  }
+
+  if (volume && !connection) {
     return (
-      <Modal title="编辑远程连接" onClose={onClose}>
-        <p className="error-text" role="alert">
-          找不到该远程连接配置，请刷新存储空间列表后重试。
-        </p>
-      </Modal>
+      <Dialog open onClose={onClose} title="编辑远程连接" size="sm">
+        <DialogBody>
+          <p
+            role="alert"
+            className="rounded-[var(--radius-sm)] border border-[var(--danger)]/25 bg-danger-soft px-3 py-2 text-[12px] text-danger"
+          >
+            找不到该远程连接配置，请刷新存储空间列表后重试。
+          </p>
+        </DialogBody>
+        <DialogFooter>
+          <Button variant="secondary" onClick={onClose}>
+            关闭
+          </Button>
+        </DialogFooter>
+      </Dialog>
     );
+  }
 
   return (
     <RemoteForm
@@ -192,9 +234,6 @@ export function RemoteForm({
     hostValue.length > 0 &&
     !/[\s/?#]/.test(hostValue) &&
     !hostValue.includes("\\") &&
-    // A single colon is almost always an accidental host:port entry. IPv6
-    // literals contain at least two separators and keep using the separate
-    // port control in this form.
     hostColonCount !== 1;
   const portValid =
     /^\d+$/.test(port) &&
@@ -219,16 +258,17 @@ export function RemoteForm({
         : password.length > 0));
   const valid = Boolean(
     name.trim().length > 0 &&
-    Array.from(name.trim()).length <= 100 &&
-    !Array.from(name).some(
-      (character) =>
-        character.charCodeAt(0) < 32 || character.charCodeAt(0) === 127,
-    ) &&
-    hostValid &&
-    portValid &&
-    shareValid &&
-    credentialsValid,
+      Array.from(name.trim()).length <= 100 &&
+      !Array.from(name).some(
+        (character) =>
+          character.charCodeAt(0) < 32 || character.charCodeAt(0) === 127,
+      ) &&
+      hostValid &&
+      portValid &&
+      shareValid &&
+      credentialsValid,
   );
+
   const input: RemoteInput = {
     name: name.trim(),
     protocol: isFtp ? (sslEnabled ? "ftps" : "ftp") : protocol,
@@ -255,28 +295,33 @@ export function RemoteForm({
         }
       : null,
   };
+
   const test = useMutation({
     mutationFn: (request: RemoteInput) =>
       api.testRemote(volume?.id ?? null, request),
     onMutate: () => setTested(false),
     onSuccess: () => setTested(true),
   });
+
   const save = useMutation({
     mutationFn: (request: RemoteInput) =>
       api.saveRemote(volume?.id ?? null, request),
     onSuccess: async (saved) => {
       if (volume) {
-        await client.cancelQueries({ queryKey: ["entries", volume.id] });
+        await client.cancelQueries({
+          queryKey: queryKeys.entriesVolume(volume.id),
+        });
         useBrowser.getState().resetVolumeRoot(volume.id);
-        client.removeQueries({ queryKey: ["entries", volume.id] });
+        client.removeQueries({ queryKey: queryKeys.entriesVolume(volume.id) });
       }
       await Promise.all([
-        client.invalidateQueries({ queryKey: ["volumes"] }),
-        client.invalidateQueries({ queryKey: ["connections"] }),
+        client.invalidateQueries({ queryKey: queryKeys.volumes() }),
+        client.invalidateQueries({ queryKey: queryKeys.connections() }),
       ]);
       onSaved(saved);
     },
   });
+
   const pending = save.isPending || test.isPending;
   const hostKeyConfirmation =
     pendingSftpAction !== null && hostKeyInspection?.status === "unknown";
@@ -320,8 +365,9 @@ export function RemoteForm({
       !valid ||
       busy ||
       privateKeyLoading
-    )
+    ) {
       return;
+    }
 
     const action = pendingSftpAction;
     const exactPin = hostKeyInspection.known_hosts;
@@ -382,13 +428,9 @@ export function RemoteForm({
       setHostKeyInspectionEndpoint(actionEndpointKey);
       setHostKeyInspectionPending(false);
       if (result.status === "unknown") {
-        // The returned pin is held in the inspection result until the user
-        // confirms it. It must never reach a connection mutation implicitly.
         setHostKeyPin("");
         setTrustedEndpointKey(null);
       } else {
-        // Keep the prior pin so every retry still compares against it. A
-        // changed host key has no trust or re-trust path in this dialog.
         setPendingSftpAction(null);
       }
     } catch (error) {
@@ -400,7 +442,6 @@ export function RemoteForm({
       setHostKeyInspectionPending(false);
       setHostKeyInspection(null);
       setHostKeyError(`无法检查 SFTP 主机密钥：${errorMessage(error)}`);
-      // Keep the intended action so the inline retry can repeat inspection.
     } finally {
       if (mounted.current && requestId === hostKeyRequest.current) {
         setHostKeyInspectionPending(false);
@@ -464,8 +505,6 @@ export function RemoteForm({
     try {
       const result = await api.pickSftpPrivateKey();
       if (requestId !== privateKeyRequest.current) return;
-      // A cancelled native picker returns null. Keep the current source and
-      // key so cancelling cannot discard a usable credential.
       if (!result) return;
       if (result.private_key.trim().length === 0) {
         setPrivateKeyError(
@@ -488,7 +527,6 @@ export function RemoteForm({
     setPrivateKeySource("paste");
     setPrivateKeyPath("");
     setPrivateKeyError("");
-    // Never place a key read from disk into the visible paste textarea.
     setPrivateKey("");
   }
 
@@ -555,44 +593,37 @@ export function RemoteForm({
         : "FTP 服务器上的目录路径，留空从服务器根目录开始。";
   const pathPlaceholder = protocol === "smb" ? "例如 documents/projects" : "/";
 
-  const form = (
-    <form
-      className="remote-form"
-      onChange={() => {
-        resetConnectionStatus();
-        if (hostKeyInspection || hostKeyError) clearHostKeyWorkflow();
-      }}
-      onSubmit={submit}
-    >
+  const formFields = (
+    <div className="flex flex-col gap-3.5">
       <fieldset
-        className="connection-fields remote-fields"
         disabled={busy || hostKeyConfirmation}
+        className="m-0 flex flex-col gap-3.5 border-0 p-0"
       >
-        <label className="field-label">
-          <span>
+        <div className="flex flex-col gap-1.5">
+          <label className="text-[12px] font-medium text-primary">
             连接名称
             <RequiredMark />
-          </span>
-          <input
-            autoFocus={!embedded}
-            className="text-input"
+          </label>
+          <Input
+            data-autofocus={!embedded ? "true" : undefined}
             value={name}
             onChange={(event) => setName(event.target.value)}
             placeholder={`例如：${protocol === "smb" ? "家庭 NAS" : `${preset.name} 服务器`}`}
             required
             maxLength={100}
           />
-        </label>
+        </div>
 
-        <div className="remote-host-row">
-          <label className="field-label remote-host-field">
-            <span>
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-[1fr_120px]">
+          <div className="flex flex-col gap-1.5">
+            <label className="text-[12px] font-medium text-primary">
               服务器地址
               <RequiredMark />
-            </span>
-            <input
-              className="text-input"
+            </label>
+            <Input
+              mono
               value={host}
+              error={host.length > 0 && !hostValid}
               onChange={(event) => {
                 if (event.target.value !== host) invalidateHostKeyTrust();
                 setHost(event.target.value);
@@ -600,143 +631,139 @@ export function RemoteForm({
               placeholder="例如 192.168.1.20 或 files.example.com"
               autoComplete="url"
               required
-              aria-invalid={host.length > 0 && !hostValid}
             />
-            <span className="field-help remote-input-help">
-              只填写主机名或 IP，不要包含协议前缀、路径或端口。
+            <span className="text-[11px] text-muted">
+              仅填写主机名或 IP，不要包含协议前缀、路径或端口。
             </span>
-          </label>
-          <label className="field-label remote-port-field">
-            <span>
+          </div>
+
+          <div className="flex flex-col gap-1.5">
+            <label className="text-[12px] font-medium text-primary">
               端口
               <RequiredMark />
-            </span>
-            <input
-              className="text-input"
+            </label>
+            <Input
+              mono
               type="number"
               min={1}
               max={65535}
               step={1}
               inputMode="numeric"
               value={port}
+              error={port.length > 0 && !portValid}
               onChange={(event) => {
                 if (event.target.value !== port) invalidateHostKeyTrust();
                 setPort(event.target.value);
               }}
               required
-              aria-invalid={port.length > 0 && !portValid}
             />
-            <span className="field-help remote-input-help">
+            <span className="text-[11px] text-muted">
               默认 {preset.defaultPort}
             </span>
-          </label>
-        </div>
-        {!hostValid && host.length > 0 && (
-          <p className="error-text">
-            请只填写服务器地址；端口填写在右侧，IPv6 地址可直接填写（例如
-            ::1）。
-          </p>
-        )}
-        {!portValid && port.length > 0 && (
-          <p className="error-text">端口须为 1 到 65535 的整数。</p>
-        )}
-
-        {isFtp && (
-          <div className="remote-ssl-option">
-            <label className="checkbox-label">
-              <input
-                type="checkbox"
-                checked={sslEnabled}
-                onChange={(event) => {
-                  setSslEnabled(event.target.checked);
-                  resetConnectionStatus();
-                }}
-              />
-              启用 SSL
-            </label>
-            <span className="field-help remote-input-help">
-              使用显式 TLS 加密，并验证服务器证书。
-            </span>
           </div>
-        )}
+        </div>
 
-        {protocol === "smb" && (
-          <label className="field-label">
-            <span>
+        {!hostValid && host.length > 0 ? (
+          <p className="text-[12px] text-danger">
+            请仅填写服务器地址；端口填写在右侧，IPv6 地址可直接填写（例如 ::1）。
+          </p>
+        ) : null}
+        {!portValid && port.length > 0 ? (
+          <p className="text-[12px] text-danger">端口须为 1 到 65535 的整数。</p>
+        ) : null}
+
+        {isFtp ? (
+          <div className="rounded-[var(--radius-md)] border border-subtle bg-subtle/30 px-3.5 py-2.5">
+            <Switch
+              size="sm"
+              checked={sslEnabled}
+              onCheckedChange={(checked) => {
+                setSslEnabled(checked);
+                resetConnectionStatus();
+              }}
+              label="启用 SSL / TLS"
+              description="使用显式 TLS 加密传输，并验证服务器证书。"
+            />
+          </div>
+        ) : null}
+
+        {protocol === "smb" ? (
+          <div className="flex flex-col gap-1.5">
+            <label className="text-[12px] font-medium text-primary">
               SMB 共享名称
               <RequiredMark />
-            </span>
-            <input
-              className="text-input"
+            </label>
+            <Input
+              mono
               value={share}
+              error={share.length > 0 && !shareValid}
               onChange={(event) => setShare(event.target.value)}
               placeholder="例如 public"
               required
-              aria-invalid={share.length > 0 && !shareValid}
             />
-            <span className="field-help remote-input-help">
+            <span className="text-[11px] text-muted">
               填写服务器发布的共享名称，不要填写 smb:// 地址。
             </span>
-          </label>
-        )}
+          </div>
+        ) : null}
 
-        <label className="field-label">
-          {protocol === "smb" ? "共享内目录" : "远程目录"}
-          <input
-            className="text-input"
+        <div className="flex flex-col gap-1.5">
+          <label className="text-[12px] font-medium text-primary">
+            {protocol === "smb" ? "共享内目录" : "远程目录"}
+          </label>
+          <Input
+            mono
             value={path}
             onChange={(event) => setPath(event.target.value)}
             placeholder={pathPlaceholder}
           />
-          <span className="field-help remote-input-help">{pathHelp}</span>
-        </label>
+          <span className="text-[11px] text-muted">{pathHelp}</span>
+        </div>
 
-        {volume && (
-          <label className="checkbox-label">
-            <input
-              type="checkbox"
-              checked={replaceCredentials}
-              onChange={(event) => {
-                const next = event.target.checked;
-                if (!next) {
-                  cancelPrivateKeyRequest();
-                  setPrivateKeySource("default");
-                  setPrivateKeyPath("");
-                  setPrivateKeyError("");
-                  setPrivateKey("");
-                }
-                setReplaceCredentials(next);
-              }}
-            />
-            更换登录凭据
-          </label>
-        )}
+        {volume ? (
+          <Checkbox
+            checked={replaceCredentials}
+            onCheckedChange={(next) => {
+              if (!next) {
+                cancelPrivateKeyRequest();
+                setPrivateKeySource("default");
+                setPrivateKeyPath("");
+                setPrivateKeyError("");
+                setPrivateKey("");
+              }
+              setReplaceCredentials(next);
+            }}
+            label="更换登录凭据"
+          />
+        ) : null}
 
-        {replaceCredentials && (
-          <div className="remote-credentials">
-            <div className="remote-credentials-heading">
-              <span className="field-label">登录凭据</span>
-              <KeyRound size={15} aria-hidden="true" />
+        {replaceCredentials ? (
+          <div className="flex flex-col gap-3 rounded-[var(--radius-md)] border border-subtle bg-subtle/35 p-3.5">
+            <div className="flex items-center justify-between text-[12px] font-semibold text-secondary">
+              <span>登录凭据</span>
+              <KeyRound size={14} strokeWidth={1.75} aria-hidden="true" />
             </div>
-            <label className="field-label">
-              <span>
-                用户名
-                <RequiredMark />
-              </span>
-              <input
-                className="text-input"
-                value={username}
-                onChange={(event) => setUsername(event.target.value)}
-                autoComplete="username"
-                required
-              />
-            </label>
-            {protocol === "sftp" && (
-              <label className="field-label">
-                认证方式
-                <span className="remote-select-control">
-                  <select
-                    className="text-input"
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div className="flex flex-col gap-1.5">
+                <label className="text-[12px] font-medium text-primary">
+                  用户名
+                  <RequiredMark />
+                </label>
+                <Input
+                  value={username}
+                  onChange={(event) => setUsername(event.target.value)}
+                  autoComplete="username"
+                  required
+                />
+              </div>
+
+              {protocol === "sftp" ? (
+                <div className="flex flex-col gap-1.5">
+                  <label className="text-[12px] font-medium text-primary">
+                    认证方式
+                  </label>
+                  <Select
                     value={authMethod}
                     onChange={(event) => {
                       const next = event.target.value as RemoteAuthMethod;
@@ -756,351 +783,415 @@ export function RemoteForm({
                         setPassphrase("");
                       }
                     }}
-                  >
-                    <option value="password">密码</option>
-                    <option value="private_key">SSH 私钥</option>
-                  </select>
-                  <ChevronDown size={14} aria-hidden="true" />
-                </span>
-              </label>
-            )}
-            {protocol === "sftp" && authMethod === "private_key" ? (
-              <>
-                <div className="field-label remote-private-key-field">
-                  <span className="remote-private-key-label">
-                    SSH 私钥
-                    <RequiredMark />
-                  </span>
-                  <div className="remote-private-key-control">
-                    {privateKeyLoading && (
-                      <span
-                        className="remote-private-key-loading"
-                        aria-live="polite"
-                      >
-                        正在读取私钥…
-                      </span>
-                    )}
-                    {!privateKeyLoading &&
-                      privateKeySource === "default" &&
-                      (privateKeyPath ? (
-                        <span className="remote-private-key-status">
-                          已加载默认私钥文件：
-                          <code>{privateKeyPath}</code>
-                        </span>
-                      ) : !privateKeyError ? (
-                        <span className="remote-private-key-status">
-                          未找到默认 SSH 私钥，请选择私钥文件或粘贴私钥。
-                        </span>
-                      ) : null)}
-                    {!privateKeyLoading && privateKeySource === "file" && (
-                      <span className="remote-private-key-status">
-                        已选择私钥文件：<code>{privateKeyPath}</code>
-                      </span>
-                    )}
-                    {!privateKeyLoading && privateKeySource === "paste" && (
-                      <span className="remote-private-key-status">
-                        请粘贴私钥内容。
-                      </span>
-                    )}
-                    {privateKeyError && (
-                      <p className="error-text" role="alert">
-                        {privateKeyError}
-                      </p>
-                    )}
-                    <div
-                      className="remote-private-key-actions"
-                      role="group"
-                      aria-label="私钥来源"
-                    >
-                      {privateKeySource !== "default" ||
-                      (!privateKeyPath && !privateKeyLoading) ? (
-                        <button
-                          type="button"
-                          className="secondary"
-                          data-private-key-source="default"
-                          disabled={privateKeyOperation === "default"}
-                          onClick={() => void loadDefaultPrivateKey()}
-                        >
-                          使用默认私钥
-                        </button>
-                      ) : null}
-                      <button
-                        type="button"
-                        className="secondary"
-                        data-private-key-source="file"
-                        disabled={privateKeyOperation === "picker"}
-                        onClick={() => void choosePrivateKeyFile()}
-                      >
-                        选择私钥文件
-                      </button>
-                      {privateKeySource !== "paste" && (
-                        <button
-                          type="button"
-                          className="secondary"
-                          data-private-key-source="paste"
-                          onClick={switchToPaste}
-                        >
-                          粘贴私钥
-                        </button>
-                      )}
-                    </div>
-                    {privateKeySource === "paste" && (
-                      <label className="field-label remote-textarea-label">
-                        <span>
-                          SSH 私钥
-                          <RequiredMark />
-                        </span>
-                        <textarea
-                          className="text-input remote-textarea remote-private-key"
-                          autoFocus
-                          value={privateKey}
-                          onChange={(event) =>
-                            setPrivateKey(event.target.value)
-                          }
-                          placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"
-                          rows={5}
-                          spellCheck={false}
-                          required
-                        />
-                      </label>
-                    )}
-                  </div>
-                </div>
-                <label className="field-label">
-                  私钥口令（可选）
-                  <input
-                    type="password"
-                    className="text-input"
-                    value={passphrase}
-                    onChange={(event) => setPassphrase(event.target.value)}
-                    autoComplete="new-password"
+                    options={[
+                      { value: "password", label: "密码" },
+                      { value: "private_key", label: "SSH 私钥" },
+                    ]}
                   />
-                </label>
-              </>
-            ) : (
-              <label className="field-label">
-                <span>
+                </div>
+              ) : (
+                <div className="flex flex-col gap-1.5">
+                  <label className="text-[12px] font-medium text-primary">
+                    密码
+                    <RequiredMark />
+                  </label>
+                  <Input
+                    type="password"
+                    value={password}
+                    onChange={(event) => setPassword(event.target.value)}
+                    autoComplete="new-password"
+                    required
+                  />
+                </div>
+              )}
+            </div>
+
+            {protocol === "sftp" && authMethod === "password" ? (
+              <div className="flex flex-col gap-1.5">
+                <label className="text-[12px] font-medium text-primary">
                   密码
                   <RequiredMark />
-                </span>
-                <input
+                </label>
+                <Input
                   type="password"
-                  className="text-input"
                   value={password}
                   onChange={(event) => setPassword(event.target.value)}
                   autoComplete="new-password"
                   required
                 />
-              </label>
-            )}
-            {protocol === "smb" && (
-              <label className="field-label">
-                域（可选）
-                <input
-                  className="text-input"
+              </div>
+            ) : null}
+
+            {protocol === "sftp" && authMethod === "private_key" ? (
+              <>
+                <div className="flex flex-col gap-2">
+                  <span className="text-[12px] font-medium text-primary">
+                    SSH 私钥
+                    <RequiredMark />
+                  </span>
+                  <div className="flex flex-col gap-2 rounded-[var(--radius-sm)] border border-default bg-surface p-3">
+                    {privateKeyLoading ? (
+                      <div
+                        aria-live="polite"
+                        className="flex items-center gap-2 text-[12px] text-secondary"
+                      >
+                        <Loader2 size={14} className="animate-spin" />
+                        <span>正在读取私钥…</span>
+                      </div>
+                    ) : null}
+
+                    {!privateKeyLoading &&
+                    privateKeySource === "default" &&
+                    privateKeyPath ? (
+                      <div className="text-[12px] text-secondary">
+                        已加载默认私钥文件：
+                        <code className="ml-1 rounded bg-subtle px-1.5 py-0.5 font-mono text-[11px] text-primary">
+                          {privateKeyPath}
+                        </code>
+                      </div>
+                    ) : null}
+
+                    {!privateKeyLoading &&
+                    privateKeySource === "default" &&
+                    !privateKeyPath &&
+                    !privateKeyError ? (
+                      <div className="text-[12px] text-muted">
+                        未找到默认 SSH 私钥，请选择私钥文件或粘贴私钥。
+                      </div>
+                    ) : null}
+
+                    {!privateKeyLoading && privateKeySource === "file" ? (
+                      <div className="text-[12px] text-secondary">
+                        已选择私钥文件：
+                        <code className="ml-1 rounded bg-subtle px-1.5 py-0.5 font-mono text-[11px] text-primary">
+                          {privateKeyPath}
+                        </code>
+                      </div>
+                    ) : null}
+
+                    {!privateKeyLoading && privateKeySource === "paste" ? (
+                      <div className="text-[12px] text-secondary">
+                        请粘贴私钥内容。
+                      </div>
+                    ) : null}
+
+                    {privateKeyError ? (
+                      <p role="alert" className="text-[12px] text-danger">
+                        {privateKeyError}
+                      </p>
+                    ) : null}
+
+                    <div
+                      role="group"
+                      aria-label="私钥来源"
+                      className="flex flex-wrap items-center gap-2"
+                    >
+                      {(privateKeySource !== "default" ||
+                        (!privateKeyPath && !privateKeyLoading)) ? (
+                        <Button
+                          size="xs"
+                          variant="secondary"
+                          data-private-key-source="default"
+                          disabled={privateKeyOperation === "default"}
+                          onClick={() => void loadDefaultPrivateKey()}
+                        >
+                          使用默认私钥
+                        </Button>
+                      ) : null}
+                      <Button
+                        size="xs"
+                        variant="secondary"
+                        data-private-key-source="file"
+                        disabled={privateKeyOperation === "picker"}
+                        onClick={() => void choosePrivateKeyFile()}
+                      >
+                        选择私钥文件
+                      </Button>
+                      {privateKeySource !== "paste" ? (
+                        <Button
+                          size="xs"
+                          variant="secondary"
+                          data-private-key-source="paste"
+                          onClick={switchToPaste}
+                        >
+                          粘贴私钥
+                        </Button>
+                      ) : null}
+                    </div>
+
+                    {privateKeySource === "paste" ? (
+                      <textarea
+                        autoFocus
+                        value={privateKey}
+                        onChange={(event) => setPrivateKey(event.target.value)}
+                        placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"
+                        rows={5}
+                        spellCheck={false}
+                        required
+                        aria-label="SSH 私钥内容"
+                        className="mt-1 w-full rounded-[var(--radius-sm)] border border-default bg-canvas px-2.5 py-2 font-mono text-[12px] text-primary placeholder:text-muted focus-visible:border-[var(--accent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-ring)]"
+                      />
+                    ) : null}
+                  </div>
+                </div>
+
+                <div className="flex flex-col gap-1.5">
+                  <label className="text-[12px] font-medium text-primary">
+                    私钥口令（可选）
+                  </label>
+                  <Input
+                    type="password"
+                    value={passphrase}
+                    onChange={(event) => setPassphrase(event.target.value)}
+                    autoComplete="new-password"
+                  />
+                </div>
+              </>
+            ) : null}
+
+            {protocol === "smb" ? (
+              <div className="flex flex-col gap-1.5">
+                <label className="text-[12px] font-medium text-primary">
+                  域（可选）
+                </label>
+                <Input
                   value={domain}
                   onChange={(event) => setDomain(event.target.value)}
                   placeholder="例如 WORKGROUP"
                   autoComplete="organization"
                 />
-                <span className="field-help remote-input-help">
+                <span className="text-[11px] text-muted">
                   仅在服务器要求 Windows 域登录时填写。
                 </span>
-              </label>
-            )}
+              </div>
+            ) : null}
           </div>
-        )}
+        ) : null}
 
-        <label className="checkbox-label">
-          <input
-            type="checkbox"
-            checked={readOnly}
-            onChange={(event) => setReadOnly(event.target.checked)}
-          />
-          只读访问
-        </label>
-        <p className="field-help remote-credential-help">
-          登录凭据按设置中的保存方式处理。编辑连接时可保留本次运行中可用的凭据。
-        </p>
+        <Checkbox
+          checked={readOnly}
+          onCheckedChange={setReadOnly}
+          label="只读访问"
+          description="登录凭据按设置中的保存方式处理。编辑连接时可保留本次运行中可用的凭据。"
+        />
       </fieldset>
 
-      {hostKeyInspectionPending && pendingSftpAction !== null && (
+      {/* SFTP Host Key Inspection workflow */}
+      {hostKeyInspectionPending && pendingSftpAction !== null ? (
         <div
-          className="remote-host-key-check remote-host-key-pending"
           data-sftp-host-key-state="inspecting"
           role="status"
           aria-live="polite"
+          className="flex items-center justify-between gap-3 rounded-[var(--radius-md)] border border-default bg-subtle/50 px-3.5 py-2.5 text-[12px] text-primary"
         >
-          <LoaderCircle size={15} className="spin" aria-hidden="true" />
-          <span>正在验证服务器身份…</span>
-          <button
-            type="button"
-            className="secondary"
+          <div className="flex items-center gap-2">
+            <Loader2 size={14} className="animate-spin text-accent" />
+            <span>正在验证服务器身份…</span>
+          </div>
+          <Button
+            size="xs"
+            variant="secondary"
             data-sftp-host-key-action="cancel"
             onClick={cancelHostKeyAction}
           >
             取消
-          </button>
+          </Button>
         </div>
-      )}
+      ) : null}
+
       {hostKeyInspection?.status === "unknown" &&
-        pendingSftpAction !== null && (
-          <div
-            className="remote-host-key-check remote-host-key-unknown"
-            data-sftp-host-key-state="unknown"
-            role="alert"
-            ref={hostKeyCheckRef}
-          >
-            <strong>首次连接，需要确认服务器身份</strong>
-            <p>
-              请确认下面的主机密钥信息来自你要连接的服务器。确认后才会继续
-              {pendingSftpAction === "test" ? "测试连接" : "保存连接"}。
-            </p>
-            <dl className="remote-host-key-details">
-              <div>
-                <dt>服务器</dt>
-                <dd>
-                  <code>{endpointLabel(hostValue, portNumber)}</code>
-                </dd>
-              </div>
-              <div>
-                <dt>SHA256 指纹</dt>
-                <dd>
-                  <code>{hostKeyInspection.fingerprint}</code>
-                </dd>
-              </div>
-              <div>
-                <dt>算法</dt>
-                <dd>{hostKeyInspection.algorithm}</dd>
-              </div>
-            </dl>
-            <div className="remote-host-key-actions">
-              <button
-                type="button"
-                className="primary"
-                data-sftp-host-key-action="trust"
-                onClick={trustAndContinue}
-              >
-                信任并继续
-              </button>
-              <button
-                type="button"
-                className="secondary"
-                data-sftp-host-key-action="cancel"
-                onClick={cancelHostKeyAction}
-              >
-                取消
-              </button>
-            </div>
-          </div>
-        )}
-      {hostKeyInspection?.status === "changed" && (
+      pendingSftpAction !== null ? (
         <div
-          className="remote-host-key-check remote-host-key-changed"
+          ref={hostKeyCheckRef}
+          data-sftp-host-key-state="unknown"
+          role="alert"
+          className="flex flex-col gap-2.5 rounded-[var(--radius-md)] border border-[var(--warning)]/35 bg-warning-soft/50 p-3.5"
+        >
+          <div className="flex items-center gap-2 text-[13px] font-semibold text-warning">
+            <AlertTriangle size={15} strokeWidth={1.8} />
+            <span>首次连接，需要确认服务器身份</span>
+          </div>
+          <p className="text-[12px] leading-relaxed text-secondary">
+            请确认以下主机密钥指纹来自你要连接的服务器。确认信任后才会继续
+            {pendingSftpAction === "test" ? "测试连接" : "保存连接"}。
+          </p>
+          <dl className="m-0 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1.5 rounded-[var(--radius-sm)] border border-subtle bg-surface px-3 py-2 text-[12px]">
+            <dt className="text-muted">服务器</dt>
+            <dd className="m-0 truncate font-mono text-primary">
+              {endpointLabel(hostValue, portNumber)}
+            </dd>
+            <dt className="text-muted">SHA256 指纹</dt>
+            <dd className="m-0 break-all font-mono text-[11px] text-primary">
+              {hostKeyInspection.fingerprint}
+            </dd>
+            <dt className="text-muted">算法</dt>
+            <dd className="m-0 font-mono text-secondary">
+              {hostKeyInspection.algorithm}
+            </dd>
+          </dl>
+          <div className="flex items-center justify-end gap-2 pt-0.5">
+            <Button
+              size="sm"
+              variant="secondary"
+              data-sftp-host-key-action="cancel"
+              onClick={cancelHostKeyAction}
+            >
+              取消
+            </Button>
+            <Button
+              size="sm"
+              variant="primary"
+              data-sftp-host-key-action="trust"
+              onClick={trustAndContinue}
+            >
+              信任并继续
+            </Button>
+          </div>
+        </div>
+      ) : null}
+
+      {hostKeyInspection?.status === "changed" ? (
+        <div
           data-sftp-host-key-state="changed"
           role="alert"
+          className="flex flex-col gap-2.5 rounded-[var(--radius-md)] border border-[var(--danger)]/35 bg-danger-soft/70 p-3.5"
         >
-          <strong>服务器主机密钥已变化，已阻止连接</strong>
-          <p>
-            当前服务器提供的主机密钥与已保存的信任信息不一致。请检查服务器地址、端口和服务器配置后重试。
+          <div className="flex items-center gap-2 text-[13px] font-semibold text-danger">
+            <ShieldAlert size={15} strokeWidth={1.8} />
+            <span>服务器主机密钥已变化，已阻止连接</span>
+          </div>
+          <p className="text-[12px] leading-relaxed text-secondary">
+            当前服务器提供的主机密钥与已保存的信任信息不一致。请核实服务器地址、端口和配置后再重试。
           </p>
-          <dl className="remote-host-key-details">
-            <div>
-              <dt>服务器</dt>
-              <dd>
-                <code>{endpointLabel(hostValue, portNumber)}</code>
-              </dd>
-            </div>
-            <div>
-              <dt>当前 SHA256 指纹</dt>
-              <dd>
-                <code>{hostKeyInspection.fingerprint}</code>
-              </dd>
-            </div>
-            <div>
-              <dt>算法</dt>
-              <dd>{hostKeyInspection.algorithm}</dd>
-            </div>
+          <dl className="m-0 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1.5 rounded-[var(--radius-sm)] border border-subtle bg-surface px-3 py-2 text-[12px]">
+            <dt className="text-muted">服务器</dt>
+            <dd className="m-0 truncate font-mono text-primary">
+              {endpointLabel(hostValue, portNumber)}
+            </dd>
+            <dt className="text-muted">当前 SHA256</dt>
+            <dd className="m-0 break-all font-mono text-[11px] text-danger">
+              {hostKeyInspection.fingerprint}
+            </dd>
+            <dt className="text-muted">算法</dt>
+            <dd className="m-0 font-mono text-secondary">
+              {hostKeyInspection.algorithm}
+            </dd>
           </dl>
         </div>
-      )}
-      {hostKeyError && pendingSftpAction !== null && (
+      ) : null}
+
+      {hostKeyError && pendingSftpAction !== null ? (
         <div
-          className="remote-host-key-check remote-host-key-error"
           data-sftp-host-key-state="error"
           role="alert"
+          className="flex flex-col gap-2 rounded-[var(--radius-md)] border border-[var(--danger)]/25 bg-danger-soft px-3.5 py-3 text-[12px] text-danger"
         >
-          <strong>无法检查服务器身份</strong>
-          <p>{hostKeyError}</p>
-          <div className="remote-host-key-actions">
-            <button
-              type="button"
-              className="secondary"
-              data-sftp-host-key-action="retry"
-              disabled={actionsBusy}
-              onClick={() => void inspectBeforeAction(pendingSftpAction)}
-            >
-              重试检查
-            </button>
-            <button
-              type="button"
-              className="secondary"
+          <strong className="font-semibold">无法检查服务器身份</strong>
+          <p className="m-0">{hostKeyError}</p>
+          <div className="flex items-center justify-end gap-2">
+            <Button
+              size="xs"
+              variant="secondary"
               data-sftp-host-key-action="cancel"
               disabled={actionsBusy}
               onClick={cancelHostKeyAction}
             >
               取消
-            </button>
+            </Button>
+            <Button
+              size="xs"
+              variant="secondary"
+              data-sftp-host-key-action="retry"
+              disabled={actionsBusy}
+              onClick={() => void inspectBeforeAction(pendingSftpAction)}
+            >
+              重试检查
+            </Button>
           </div>
         </div>
-      )}
-      {(save.isError || test.isError) && (
-        <p className="error-text" role="alert">
+      ) : null}
+
+      {(save.isError || test.isError) ? (
+        <p
+          role="alert"
+          className="rounded-[var(--radius-sm)] border border-[var(--danger)]/25 bg-danger-soft px-3 py-2 text-[12px] text-danger"
+        >
           {errorMessage(save.error ?? test.error)}
         </p>
-      )}
-      {tested && (
-        <div className="remote-test-success" role="status">
-          <CheckCircle2 size={16} aria-hidden="true" />
+      ) : null}
+
+      {tested ? (
+        <div
+          role="status"
+          className="flex items-center gap-2 rounded-[var(--radius-sm)] border border-[var(--success)]/25 bg-success-soft px-3 py-2 text-[12px] text-success"
+        >
+          <CheckCircle2 size={15} strokeWidth={1.8} className="shrink-0" />
           <span>连接成功，可以访问所选远程目录。</span>
         </div>
-      )}
-      <div className="modal-footer">
-        <button
-          type="button"
-          className="secondary"
-          disabled={busy}
-          onClick={close}
-        >
-          {embedded ? "返回选择" : "取消"}
-        </button>
-        <button
-          type="button"
-          className="secondary"
-          disabled={!valid || actionsBusy}
-          onClick={() => void inspectBeforeAction("test")}
-        >
-          {test.isPending && <LoaderCircle size={14} className="spin" />}
-          {test.isPending ? "正在测试…" : "测试连接"}
-        </button>
-        <button className="primary" disabled={!valid || actionsBusy}>
-          {save.isPending && <LoaderCircle size={14} className="spin" />}
-          {save.isPending ? "正在保存…" : "保存连接"}
-        </button>
-      </div>
-    </form>
+      ) : null}
+    </div>
   );
 
-  return embedded ? (
-    form
-  ) : (
-    <Modal
-      title={`${volume ? "编辑" : "添加"} ${preset.name} 连接`}
+  const actions = (
+    <>
+      <Button variant="secondary" disabled={busy} onClick={close}>
+        {embedded ? "返回选择" : "取消"}
+      </Button>
+      <Button
+        variant="secondary"
+        loading={test.isPending}
+        disabled={!valid || actionsBusy}
+        onClick={() => void inspectBeforeAction("test")}
+      >
+        测试连接
+      </Button>
+      <Button
+        type="submit"
+        variant="primary"
+        loading={save.isPending}
+        disabled={!valid || actionsBusy}
+      >
+        保存连接
+      </Button>
+    </>
+  );
+
+  const handleFormChange = () => {
+    resetConnectionStatus();
+    if (hostKeyInspection || hostKeyError) clearHostKeyWorkflow();
+  };
+
+  if (embedded) {
+    return (
+      <form
+        className="flex flex-col gap-4"
+        onChange={handleFormChange}
+        onSubmit={submit}
+      >
+        {formFields}
+        <div className="flex items-center justify-end gap-2 border-t border-subtle pt-3">
+          {actions}
+        </div>
+      </form>
+    );
+  }
+
+  return (
+    <Dialog
+      open
       onClose={close}
+      title={`${volume ? "编辑" : "添加"} ${preset.name} 连接`}
+      size="lg"
       busy={busy}
-      className="remote-storage-modal"
     >
-      {form}
-    </Modal>
+      <form
+        className="flex min-h-0 flex-1 flex-col"
+        onChange={handleFormChange}
+        onSubmit={submit}
+      >
+        <DialogBody>{formFields}</DialogBody>
+        <DialogFooter>{actions}</DialogFooter>
+      </form>
+    </Dialog>
   );
 }
