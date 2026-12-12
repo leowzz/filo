@@ -1,0 +1,472 @@
+@theme inline {
+  /* Semantic Surface Backgrounds -> bg-canvas, bg-surface, bg-subtle, bg-elevated, bg-hover, bg-active */
+  --background-color-canvas: var(--bg-canvas);
+  --background-color-surface: var(--bg-surface);
+  --background-color-subtle: var(--bg-subtle);
+  --background-color-elevated: var(--bg-elevated);
+  --background-color-hover: var(--bg-hover);
+  --background-color-active: var(--bg-active);
+
+  /* Semantic Text Colors -> text-primary, text-secondary, text-muted */
+  --text-color-primary: var(--text-primary);
+  --text-color-secondary: var(--text-secondary);
+  --text-color-muted: var(--text-muted);
+
+  /* Semantic Border Colors -> border-subtle, border-default, border-strong */
+  --border-color-subtle: var(--border-subtle);
+  --border-color-default: var(--border-default);
+  --border-color-strong: var(--border-strong);
+
+  /* Brand & Status Colors -> bg-accent, text-accent, border-accent, bg-danger, etc. */
+  --color-accent: var(--accent);
+  --color-accent-hover: var(--accent-hover);
+  --color-accent-soft: var(--accent-soft);
+  --color-accent-text: var(--accent-text);
+  --color-accent-ring: var(--accent-ring);
+
+  --color-success: var(--success);
+  --color-success-soft: var(--success-soft);
+  --color-warning: var(--warning);
+  --color-warning-soft: var(--warning-soft);
+  --color-danger: var(--danger);
+  --color-danger-soft: var(--danger-soft);
+
+  /* Photography Dark-Room Studio Colors */
+  --color-studio-canvas: var(--studio-canvas);
+  --color-studio-surface: var(--studio-surface);
+  --color-studio-elevated: var(--studio-elevated);
+  --color-studio-border: var(--studio-border);
+  --color-studio-pick: var(--studio-pick);
+  --color-studio-reject: var(--studio-reject);
+  --color-studio-star: var(--studio-star);
+
+  /* Typography */
+  --font-sans: var(--font-ui);
+  --font-mono: var(--font-code);
+
+  /* Radii */
+  --radius-xs: 4px;
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+
+  /* Shadows */
+  --shadow-popover: var(--shadow-popover);
+  --shadow-dialog: var(--shadow-dialog);
+  --shadow-toast: var(--shadow-toast);
+}
+
+:root,
+:root[data-theme="light"] {
+  color-scheme: light;
+
+  /* Surfaces */
+  --bg-canvas: #f8f9fa;
+  --bg-surface: #ffffff;
+  --bg-subtle: #f2f4f7;
+  --bg-elevated: #ffffff;
+  --bg-hover: rgba(15, 23, 42, 0.045);
+  --bg-active: rgba(15, 23, 42, 0.08);
+
+  /* Hairline Borders */
+  --border-subtle: rgba(15, 23, 42, 0.06);
+  --border-default: rgba(15, 23, 42, 0.11);
+  --border-strong: rgba(15, 23, 42, 0.2);
+
+  /* Text Hierarchy (WCAG AA compliant) */
+  --text-primary: #111827;
+  --text-secondary: #4b5563;
+  --text-muted: #6b7280;
+
+  /* Filo Sky-Blue Brand Accent */
+  --accent: #3b82d6;
+  --accent-hover: #2e6fc0;
+  --accent-soft: rgba(59, 130, 214, 0.11);
+  --accent-text: #1e5ca8;
+  --accent-ring: rgba(59, 130, 214, 0.35);
+
+  /* Semantic Status */
+  --success: #1f8a4c;
+  --success-soft: rgba(31, 138, 76, 0.1);
+  --warning: #b45309;
+  --warning-soft: rgba(180, 83, 9, 0.1);
+  --danger: #dc2626;
+  --danger-soft: rgba(220, 38, 38, 0.1);
+
+  /* Overlays & Scrollbars */
+  --overlay-backdrop: rgba(15, 23, 42, 0.32);
+  --scrollbar-thumb: rgba(15, 23, 42, 0.2);
+  --scrollbar-thumb-hover: rgba(15, 23, 42, 0.34);
+
+  /* Typography */
+  --font-ui:
+    -apple-system, BlinkMacSystemFont, "Inter", "PingFang SC", "SF Pro Text",
+    sans-serif;
+  --font-code:
+    ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Monaco, Consolas,
+    monospace;
+  --text-2xs: 11px;
+  --text-xs-ui: 12px;
+  --text-sm-ui: 13px;
+  --text-md-ui: 15px;
+  --text-lg-ui: 18px;
+
+  /* Radii */
+  --radius-xs: 4px;
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+
+  /* Elevation */
+  --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.06);
+  --shadow-popover:
+    0 8px 24px -4px rgba(15, 23, 42, 0.12), 0 0 0 1px var(--border-default);
+  --shadow-dialog:
+    0 20px 48px -12px rgba(15, 23, 42, 0.18), 0 0 0 1px var(--border-default);
+  --shadow-toast:
+    0 10px 28px -6px rgba(15, 23, 42, 0.14), 0 0 0 1px var(--border-default);
+
+  /* Z-index Scale */
+  --z-sticky: 10;
+  --z-overlay: 20;
+  --z-popover: 40;
+  --z-menu: 50;
+  --z-dialog: 60;
+  --z-command: 70;
+  --z-toast: 80;
+
+  /* Motion */
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+  --duration-fast: 120ms;
+  --duration-normal: 180ms;
+
+  /* Photography Dark-Room Studio Tokens */
+  --studio-canvas: #0c0d10;
+  --studio-surface: #14161a;
+  --studio-elevated: #1c1f26;
+  --studio-border: rgba(255, 255, 255, 0.08);
+  --studio-text: #eef0f4;
+  --studio-text-muted: #8b93a1;
+  --studio-pick: #3fb96f;
+  --studio-pick-soft: rgba(63, 185, 111, 0.16);
+  --studio-reject: #f0645c;
+  --studio-reject-soft: rgba(240, 100, 92, 0.16);
+  --studio-star: #f2b84b;
+  --studio-star-soft: rgba(242, 184, 75, 0.16);
+
+  /* Syntax Highlighting (Light) */
+  --hljs-bg: #f8f9fa;
+  --hljs-fg: #1f2937;
+  --hljs-comment: #6b7280;
+  --hljs-keyword: #b91c1c;
+  --hljs-string: #0f5132;
+  --hljs-number: #1d4ed8;
+  --hljs-title: #6d28d9;
+  --hljs-attr: #0369a1;
+  --hljs-type: #9a3412;
+  --hljs-symbol: #1e40af;
+  --hljs-meta: #4b5563;
+  --hljs-addition-bg: rgba(31, 138, 76, 0.12);
+  --hljs-addition-fg: #166534;
+  --hljs-deletion-bg: rgba(220, 38, 38, 0.12);
+  --hljs-deletion-fg: #991b1b;
+
+  /* Legacy Variable Bridge */
+  --muted: var(--text-muted);
+  --line: var(--border-default);
+  --sidebar: var(--bg-canvas);
+  --toolbar: var(--bg-surface);
+  --selection: var(--accent-soft);
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+
+  /* Surfaces */
+  --bg-canvas: #111215;
+  --bg-surface: #17191e;
+  --bg-subtle: #1e2128;
+  --bg-elevated: #22252d;
+  --bg-hover: rgba(255, 255, 255, 0.055);
+  --bg-active: rgba(255, 255, 255, 0.09);
+
+  /* Hairline Borders */
+  --border-subtle: rgba(255, 255, 255, 0.06);
+  --border-default: rgba(255, 255, 255, 0.1);
+  --border-strong: rgba(255, 255, 255, 0.18);
+
+  /* Text Hierarchy (WCAG AA compliant) */
+  --text-primary: #eceef2;
+  --text-secondary: #9ca3b0;
+  --text-muted: #717886;
+
+  /* Filo Sky-Blue Brand Accent */
+  --accent: #639fdf;
+  --accent-hover: #7bb0e8;
+  --accent-soft: rgba(99, 159, 223, 0.16);
+  --accent-text: #8cc0f5;
+  --accent-ring: rgba(99, 159, 223, 0.4);
+
+  /* Semantic Status */
+  --success: #3fb96f;
+  --success-soft: rgba(63, 185, 111, 0.14);
+  --warning: #e5a43b;
+  --warning-soft: rgba(229, 164, 59, 0.14);
+  --danger: #f0645c;
+  --danger-soft: rgba(240, 100, 92, 0.14);
+
+  /* Overlays & Scrollbars */
+  --overlay-backdrop: rgba(0, 0, 0, 0.56);
+  --scrollbar-thumb: rgba(255, 255, 255, 0.18);
+  --scrollbar-thumb-hover: rgba(255, 255, 255, 0.3);
+
+  /* Elevation (with subtle 1px top-edge highlight) */
+  --shadow-sm:
+    0 1px 2px rgba(0, 0, 0, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.04);
+  --shadow-popover:
+    0 12px 32px -4px rgba(0, 0, 0, 0.48), 0 0 0 1px var(--border-default),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  --shadow-dialog:
+    0 24px 60px -12px rgba(0, 0, 0, 0.62), 0 0 0 1px var(--border-default),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  --shadow-toast:
+    0 12px 32px -6px rgba(0, 0, 0, 0.52), 0 0 0 1px var(--border-default),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+
+  /* Syntax Highlighting (Dark) */
+  --hljs-bg: #17191e;
+  --hljs-fg: #e2e6ee;
+  --hljs-comment: #7c8596;
+  --hljs-keyword: #f48771;
+  --hljs-string: #89d185;
+  --hljs-number: #7bb0e8;
+  --hljs-title: #c792ea;
+  --hljs-attr: #79c0ff;
+  --hljs-type: #f2b84b;
+  --hljs-symbol: #9ecbff;
+  --hljs-meta: #9ca3b0;
+  --hljs-addition-bg: rgba(63, 185, 111, 0.18);
+  --hljs-addition-fg: #7ee2a8;
+  --hljs-deletion-bg: rgba(240, 100, 92, 0.18);
+  --hljs-deletion-fg: #ff9c95;
+
+  /* Legacy Variable Bridge */
+  --muted: var(--text-muted);
+  --line: var(--border-default);
+  --sidebar: var(--bg-canvas);
+  --toolbar: var(--bg-surface);
+  --selection: var(--accent-soft);
+}
+
+@layer base {
+  html {
+    font-family: var(--font-ui);
+    font-size: 13px;
+    color: var(--text-primary);
+    background-color: var(--bg-canvas);
+    font-synthesis: none;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    scrollbar-color: var(--scrollbar-thumb) transparent;
+    scrollbar-width: thin;
+  }
+
+  body {
+    color: var(--text-primary);
+    background-color: var(--bg-canvas);
+  }
+
+  /* Token-driven Custom Scrollbars */
+  ::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  ::-webkit-scrollbar-corner {
+    background: transparent;
+  }
+
+  ::-webkit-scrollbar-thumb {
+    background-color: var(--scrollbar-thumb);
+    border: 2px solid transparent;
+    background-clip: content-box;
+    border-radius: 9999px;
+  }
+
+  ::-webkit-scrollbar-thumb:hover {
+    background-color: var(--scrollbar-thumb-hover);
+  }
+
+  /* Light + Dark Syntax Highlighting (.hljs-*) */
+  .hljs {
+    color: var(--hljs-fg);
+    background: var(--hljs-bg);
+  }
+
+  .hljs-comment,
+  .hljs-quote {
+    color: var(--hljs-comment);
+    font-style: italic;
+  }
+
+  .hljs-doctag,
+  .hljs-keyword,
+  .hljs-formula,
+  .hljs-template-tag,
+  .hljs-template-variable,
+  .hljs-type,
+  .hljs-variable.language_ {
+    color: var(--hljs-keyword);
+  }
+
+  .hljs-title,
+  .hljs-title.class_,
+  .hljs-title.class_.inherited__,
+  .hljs-title.function_ {
+    color: var(--hljs-title);
+  }
+
+  .hljs-attr,
+  .hljs-attribute,
+  .hljs-literal,
+  .hljs-meta,
+  .hljs-number,
+  .hljs-operator,
+  .hljs-variable,
+  .hljs-selector-attr,
+  .hljs-selector-class,
+  .hljs-selector-id {
+    color: var(--hljs-attr);
+  }
+
+  .hljs-number {
+    color: var(--hljs-number);
+  }
+
+  .hljs-meta,
+  .hljs-meta .hljs-keyword {
+    color: var(--hljs-meta);
+  }
+
+  .hljs-regexp,
+  .hljs-string,
+  .hljs-meta .hljs-string {
+    color: var(--hljs-string);
+  }
+
+  .hljs-built_in,
+  .hljs-symbol {
+    color: var(--hljs-type);
+  }
+
+  .hljs-name,
+  .hljs-selector-tag,
+  .hljs-selector-pseudo {
+    color: var(--hljs-symbol);
+  }
+
+  .hljs-section {
+    color: var(--hljs-number);
+    font-weight: 600;
+  }
+
+  .hljs-bullet {
+    color: var(--hljs-type);
+  }
+
+  .hljs-emphasis {
+    font-style: italic;
+  }
+
+  .hljs-strong {
+    font-weight: 600;
+  }
+
+  .hljs-addition {
+    color: var(--hljs-addition-fg);
+    background-color: var(--hljs-addition-bg);
+  }
+
+  .hljs-deletion {
+    color: var(--hljs-deletion-fg);
+    background-color: var(--hljs-deletion-bg);
+  }
+}
+
+/* Keep theme surfaces & scrollbars above legacy CSS until legacy files are retired */
+@layer components {
+  :root[data-theme] {
+    color: var(--text-primary);
+    background-color: var(--bg-canvas);
+  }
+
+  :root[data-theme] ::-webkit-scrollbar-thumb {
+    background-color: var(--scrollbar-thumb);
+    border: 2px solid transparent;
+    background-clip: content-box;
+    border-radius: 9999px;
+  }
+
+  :root[data-theme] ::-webkit-scrollbar-thumb:hover {
+    background-color: var(--scrollbar-thumb-hover);
+  }
+}
+
+@utility tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+@keyframes filo-shimmer {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}
+
+@keyframes filo-indeterminate {
+  0% {
+    transform: translateX(-100%) scaleX(0.45);
+  }
+  50% {
+    transform: translateX(40%) scaleX(0.65);
+  }
+  100% {
+    transform: translateX(220%) scaleX(0.45);
+  }
+}
+
+@keyframes filo-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes filo-scale-in {
+  from {
+    opacity: 0;
+    transform: translateY(3px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
