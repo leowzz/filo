@@ -1,20 +1,22 @@
-import { useEffect, useLayoutEffect, useRef } from "react";
+import { useCallback } from "react";
 import {
+  ClipboardPaste,
   Copy,
   Download,
   ExternalLink,
   Eye,
   FolderInput,
-  Info,
   Images,
+  Info,
   Link,
   Pencil,
   Pin,
   PinOff,
   Scissors,
+  SlidersHorizontal,
   Trash2,
   Upload,
-  X,
+  XCircle,
 } from "lucide-react";
 import { canCutVolume, canWriteVolume } from "./fileClipboard";
 import { sameFolder, useFolderFavorites } from "./folderFavorites";
@@ -25,6 +27,7 @@ import {
   type TransferKind,
   type Volume,
 } from "./types";
+import { ContextMenu, MenuItem, MenuLabel, MenuSeparator } from "@/ui";
 
 export function EntryMenu({
   entry,
@@ -75,69 +78,23 @@ export function EntryMenu({
   onDelete: (mode: DeleteMode) => void;
   onReview: () => void;
 }) {
-  const favorites = useFolderFavorites();
+  const favorites = useFolderFavorites((s) => s.favorites);
+  const toggleFavorite = useFolderFavorites((s) => s.toggle);
+
   const folder = {
     volumeId: entry.locator.volume_id,
     path: entry.locator.logical_path,
     name: entry.name,
   };
-  const pinned = favorites.favorites.some((item) => sameFolder(item, folder));
-  const ref = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => {
-    if (ref.current)
-      ref.current.style.top = `${Math.max(8, Math.min(position.y, window.innerHeight - ref.current.offsetHeight - 8))}px`;
-  }, [position]);
-  useEffect(() => {
-    ref.current
-      ?.querySelector<HTMLButtonElement>("button:not(:disabled)")
-      ?.focus();
-    const dismiss = (event: Event) => {
-      if (event.target instanceof Node && !ref.current?.contains(event.target))
-        onClose();
-    };
-    const keydown = (event: KeyboardEvent) => {
-      if (event.key === "Escape" || event.key === "Tab") {
-        event.preventDefault();
-        onClose();
-        position.trigger.focus();
-      }
-      if (["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) {
-        event.preventDefault();
-        const buttons = Array.from(
-          ref.current?.querySelectorAll<HTMLButtonElement>(
-            "button:not(:disabled)",
-          ) ?? [],
-        );
-        const index = buttons.findIndex(
-          (button) => button === document.activeElement,
-        );
-        const next =
-          event.key === "Home"
-            ? 0
-            : event.key === "End"
-              ? buttons.length - 1
-              : (index +
-                  (event.key === "ArrowDown" ? 1 : -1) +
-                  buttons.length) %
-                buttons.length;
-        buttons[next]?.focus();
-      }
-    };
-    window.addEventListener("pointerdown", dismiss);
-    window.addEventListener("scroll", dismiss, true);
-    window.addEventListener("resize", onClose);
-    window.addEventListener("keydown", keydown);
-    return () => {
-      window.removeEventListener("pointerdown", dismiss);
-      window.removeEventListener("scroll", dismiss, true);
-      window.removeEventListener("resize", onClose);
-      window.removeEventListener("keydown", keydown);
-    };
-  }, [onClose, position]);
-  const perform = (action: () => void) => {
+  const pinned = favorites.some((item) => sameFolder(item, folder));
+
+  const handleClose = useCallback(() => {
     onClose();
-    action();
-  };
+    if (position.trigger.isConnected) {
+      position.trigger.focus({ preventScroll: true });
+    }
+  }, [onClose, position.trigger]);
+
   const canOpen =
     entries.length === 1 &&
     (isDirectory(entry) ||
@@ -147,175 +104,205 @@ export function EntryMenu({
   const canWrite = canWriteVolume(volume);
   const canCut = canCutVolume(volume);
   const remote = volume.root.type !== "local";
+  const singleDirectory = entries.length === 1 && isDirectory(entry);
+  const canDownload =
+    !downloadPending &&
+    entries.length > 0 &&
+    entries.every((item) => item.kind === "file");
+
   return (
-    <div
-      ref={ref}
-      role="menu"
-      aria-label={
-        entries.length > 1
-          ? `${entries.length} 项操作菜单`
-          : `${entry.name} 操作菜单`
-      }
-      className="entry-menu"
-      style={{
-        left: Math.max(8, Math.min(position.x, window.innerWidth - 208)),
-        top: position.y,
-      }}
-      onContextMenu={(event) => event.preventDefault()}
+    <ContextMenu
+      open
+      x={position.x}
+      y={position.y}
+      onClose={handleClose}
+      minWidth={220}
     >
-      <button
-        role="menuitem"
+      {entries.length > 1 && (
+        <MenuLabel>已选择 {entries.length} 个项目</MenuLabel>
+      )}
+      <MenuItem
+        icon={<ExternalLink size={14} strokeWidth={1.75} />}
+        shortcut="↵"
         disabled={!canOpen}
-        onClick={() => perform(onOpen)}
+        onSelect={onOpen}
       >
-        <ExternalLink size={14} />
         {isDirectory(entry) ? "打开文件夹" : "打开"}
-      </button>
-      {entries.length === 1 && isDirectory(entry) && (
-        <button
-          role="menuitem"
-          onClick={() => perform(() => favorites.toggle(folder))}
-        >
-          {pinned ? <PinOff size={14} /> : <Pin size={14} />}
-          {pinned ? "取消收藏" : "固定到收藏"}
-        </button>
-      )}
-      {entries.length === 1 && isDirectory(entry) && (
-        <button role="menuitem" onClick={() => perform(onReview)}>
-          <Images size={14} />
-          进入审图
-        </button>
-      )}
-      <button
-        role="menuitem"
-        disabled={entries.length !== 1}
-        onClick={() => perform(onDetails)}
+      </MenuItem>
+      <MenuItem
+        icon={<Eye size={14} strokeWidth={1.75} />}
+        shortcut="Space"
+        onSelect={onPreview}
       >
-        <Info size={14} />
-        显示简介
-      </button>
-      <button role="menuitem" onClick={() => perform(onPreview)}>
-        <Eye size={14} />
         预览
-      </button>
-      <button
-        role="menuitem"
-        title="保存到系统下载目录"
-        disabled={
-          downloadPending ||
-          entries.length === 0 ||
-          entries.some((item) => item.kind !== "file")
-        }
-        onClick={() => perform(onDownload)}
+      </MenuItem>
+      <MenuItem
+        icon={<Info size={14} strokeWidth={1.75} />}
+        shortcut={["⌘", "I"]}
+        disabled={entries.length !== 1}
+        onSelect={onDetails}
       >
-        <Download size={14} />
-        下载
-      </button>
-      <button role="menuitem" onClick={() => perform(onCopyPaths)}>
-        <Copy size={14} />
+        显示简介
+      </MenuItem>
+
+      {singleDirectory && (
+        <>
+          <MenuSeparator />
+          <MenuItem
+            icon={
+              pinned ? (
+                <PinOff size={14} strokeWidth={1.75} />
+              ) : (
+                <Pin size={14} strokeWidth={1.75} />
+              )
+            }
+            onSelect={() => toggleFavorite(folder)}
+          >
+            {pinned ? "取消收藏" : "固定到收藏"}
+          </MenuItem>
+          <MenuItem
+            icon={<Images size={14} strokeWidth={1.75} />}
+            onSelect={onReview}
+          >
+            进入审图
+          </MenuItem>
+        </>
+      )}
+
+      <MenuSeparator />
+      <MenuItem
+        icon={<Download size={14} strokeWidth={1.75} />}
+        disabled={!canDownload}
+        onSelect={onDownload}
+      >
+        下载到本地
+      </MenuItem>
+      <MenuItem
+        icon={<Copy size={14} strokeWidth={1.75} />}
+        onSelect={onCopyPaths}
+      >
         复制路径
-      </button>
-      <button role="menuitem" onClick={() => perform(onCopyLinks)}>
-        <Link size={14} />
+      </MenuItem>
+      <MenuItem
+        icon={<Link size={14} strokeWidth={1.75} />}
+        onSelect={onCopyLinks}
+      >
         复制链接
-      </button>
+      </MenuItem>
       {entries.length === 1 &&
         entry.kind === "file" &&
         volume.root.type === "s3" && (
-          <button role="menuitem" onClick={() => perform(onManage)}>
+          <MenuItem
+            icon={<SlidersHorizontal size={14} strokeWidth={1.75} />}
+            onSelect={onManage}
+          >
             对象管理…
-          </button>
+          </MenuItem>
         )}
+
       {remote && (
         <>
-          <div className="menu-separator" />
-          <button
-            role="menuitem"
+          <MenuSeparator />
+          <MenuItem
+            icon={<Upload size={14} strokeWidth={1.75} />}
             disabled={!canWrite}
-            onClick={() => perform(onUpload)}
+            onSelect={onUpload}
           >
-            <Upload size={14} />
             上传到此处…
-          </button>
+          </MenuItem>
         </>
       )}
+
       {canOperate && (
         <>
-          <div className="menu-separator" />
-          <button role="menuitem" onClick={() => perform(onCopy)}>
-            <Copy size={14} />
+          <MenuSeparator />
+          <MenuItem
+            icon={<Copy size={14} strokeWidth={1.75} />}
+            shortcut={["⌘", "C"]}
+            onSelect={onCopy}
+          >
             复制
-          </button>
-          <button
-            role="menuitem"
+          </MenuItem>
+          <MenuItem
+            icon={<Scissors size={14} strokeWidth={1.75} />}
+            shortcut={["⌘", "X"]}
             disabled={!canCut}
-            onClick={() => perform(onCut)}
+            onSelect={onCut}
           >
-            <Scissors size={14} />
             剪切
-          </button>
-          <button
-            role="menuitem"
-            onClick={() => perform(() => onTransfer("copy"))}
+          </MenuItem>
+          {hasClipboard && (
+            <MenuItem
+              icon={<ClipboardPaste size={14} strokeWidth={1.75} />}
+              shortcut={["⌘", "V"]}
+              disabled={!canPaste}
+              onSelect={onPaste}
+            >
+              粘贴到当前目录
+            </MenuItem>
+          )}
+          <MenuItem
+            icon={<Copy size={14} strokeWidth={1.75} />}
+            onSelect={() => onTransfer("copy")}
           >
-            <Copy size={14} />
             复制到…
-          </button>
-          <button
-            role="menuitem"
+          </MenuItem>
+          <MenuItem
+            icon={<FolderInput size={14} strokeWidth={1.75} />}
             disabled={!canCut}
-            onClick={() => perform(() => onTransfer("move"))}
+            onSelect={() => onTransfer("move")}
           >
-            <FolderInput size={14} />
             移动到…
-          </button>
-          <button
-            role="menuitem"
+          </MenuItem>
+          <MenuItem
+            icon={<Pencil size={14} strokeWidth={1.75} />}
+            shortcut="F2"
             disabled={
               entries.length !== 1 ||
               volume.capabilities.rename === "unsupported"
             }
-            onClick={() => perform(onRename)}
+            onSelect={onRename}
           >
-            <Pencil size={14} />
             重命名
-          </button>
+          </MenuItem>
         </>
       )}
-      {hasClipboard && (
+
+      {!canOperate && hasClipboard && (
         <>
-          <div className="menu-separator" />
-          <button
-            role="menuitem"
+          <MenuSeparator />
+          <MenuItem
+            icon={<ClipboardPaste size={14} strokeWidth={1.75} />}
+            shortcut={["⌘", "V"]}
             disabled={!canPaste}
-            onClick={() => perform(onPaste)}
+            onSelect={onPaste}
           >
             粘贴到当前目录
-          </button>
+          </MenuItem>
         </>
       )}
+
       {canOperate && (
         <>
-          <div className="menu-separator" />
-          <button
-            role="menuitem"
+          <MenuSeparator />
+          <MenuItem
+            icon={<Trash2 size={14} strokeWidth={1.75} />}
+            shortcut={["⌘", "⌫"]}
             disabled={!volume.capabilities.delete}
-            onClick={() => perform(() => onDelete("default"))}
+            onSelect={() => onDelete("default")}
           >
-            <Trash2 size={14} />
             {volume.capabilities.trash ? "移入回收站…" : "删除…"}
-          </button>
-          <button
-            role="menuitem"
-            className="danger-text"
+          </MenuItem>
+          <MenuItem
+            icon={<XCircle size={14} strokeWidth={1.75} />}
+            danger
             disabled={!volume.capabilities.delete}
-            onClick={() => perform(() => onDelete("permanent"))}
+            onSelect={() => onDelete("permanent")}
           >
-            <X size={14} />
             永久删除…
-          </button>
+          </MenuItem>
         </>
       )}
-    </div>
+    </ContextMenu>
   );
 }

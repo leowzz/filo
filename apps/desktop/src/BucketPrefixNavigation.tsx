@@ -1,4 +1,6 @@
 import { useState } from "react";
+import { CornerDownLeft, FolderSearch } from "lucide-react";
+import { Button, Input } from "@/ui";
 
 export function BucketPrefixNavigation({
   volumeId,
@@ -17,7 +19,7 @@ export function BucketPrefixNavigation({
 
   return (
     <form
-      className="bucket-prefix-navigation"
+      className="flex min-w-0 flex-1 flex-col gap-1"
       onSubmit={(event) => {
         event.preventDefault();
         const input = draft.trim().replace(/^\/+/, "");
@@ -40,17 +42,22 @@ export function BucketPrefixNavigation({
         if (!input.endsWith("/") && /\.[^/.]+$/.test(target))
           target = target.split("/").slice(0, -1).join("/");
         setError("");
-        const destinationPrefix = [rootPrefix, target].filter(Boolean).join("/");
+        const destinationPrefix = [rootPrefix, target]
+          .filter(Boolean)
+          .join("/");
         setDraft(destinationPrefix ? `${destinationPrefix}/` : "");
         if (target !== path) navigate(volumeId, target);
       }}
     >
-      <div className="bucket-prefix-controls">
-        <input
+      <div className="flex items-center gap-1.5">
+        <Input
+          size="sm"
+          mono
+          error={!!error}
           aria-label="桶内目录前缀"
-          aria-invalid={!!error}
           aria-describedby={error ? "bucket-prefix-error" : undefined}
-          placeholder="输入目录前缀，例如 ugc/character/20260930/"
+          placeholder="输入 S3 目录前缀，例如 assets/2026/"
+          prefix={<FolderSearch size={13} strokeWidth={1.75} />}
           value={draft}
           onChange={(event) => {
             setDraft(event.target.value);
@@ -64,14 +71,23 @@ export function BucketPrefixNavigation({
               event.currentTarget.blur();
             }
           }}
+          containerClassName="max-w-[420px]"
         />
-        <button type="submit">跳转</button>
+        <Button
+          type="submit"
+          size="xs"
+          variant="secondary"
+          trailingIcon={<CornerDownLeft size={11} strokeWidth={1.75} />}
+          className="h-7"
+        >
+          跳转
+        </Button>
       </div>
       {error && (
         <span
           id="bucket-prefix-error"
-          className="bucket-prefix-error"
           role="alert"
+          className="text-[11px] leading-snug text-danger"
         >
           {error}
         </span>
