@@ -10,6 +10,7 @@ import { LoaderCircle, X } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "./api";
 import { getIpcErrorMessage, isDesktopAvailable } from "@/lib/ipc";
+import { queryKeys } from "@/lib/queryKeys";
 import {
   reviewApi,
   type Photo,
@@ -202,7 +203,7 @@ export function PhotoReview({
     photo?.files.some((file) => file.kind === "raw"),
   );
   const { data: focus } = useQuery({
-    queryKey: ["photo-focus", photo?.id],
+    queryKey: queryKeys.reviewFocus(photo?.id ?? ""),
     queryFn: () => reviewApi.focus(photo!.id),
     enabled: Boolean(
       photo && hasFocusCandidate && (showFocusOverlay || original || showExif),
@@ -213,11 +214,11 @@ export function PhotoReview({
   });
 
   const { data: volumes = [] } = useQuery({
-    queryKey: ["volumes"],
+    queryKey: queryKeys.volumes(),
     queryFn: api.volumes,
   });
   const { data: catalog } = useQuery({
-    queryKey: ["photo-reviews"],
+    queryKey: queryKeys.reviewCatalog(),
     queryFn: reviewApi.catalog,
     refetchOnWindowFocus: false,
   });
@@ -813,6 +814,7 @@ export function PhotoReview({
   return (
     <section
       ref={containerRef}
+      data-photo-review="true"
       aria-label="暗房审图工作台"
       onPointerDownCapture={() => controller.cancelAdvance()}
       className="fixed inset-0 z-30 flex flex-col overflow-hidden bg-[var(--studio-canvas)] text-[var(--studio-text)]"
@@ -970,6 +972,7 @@ export function PhotoReview({
       <ReviewControlBar
         photo={photo}
         mode={mode}
+        viewMode={viewMode}
         autoAdvance={auto}
         rawOnly={rawOnly}
         ratingDelay={ratingDelay}

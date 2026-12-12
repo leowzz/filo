@@ -129,9 +129,9 @@
   /* Z-index Scale */
   --z-sticky: 10;
   --z-overlay: 20;
-  --z-popover: 40;
-  --z-menu: 50;
-  --z-dialog: 60;
+  --z-dialog: 50;
+  --z-popover: 60;
+  --z-menu: 65;
   --z-command: 70;
   --z-toast: 80;
 
@@ -259,9 +259,13 @@
 }
 
 @layer base {
+  html,
+  body {
+    height: 100%;
+  }
+
   html {
     font-family: var(--font-ui);
-    font-size: 13px;
     color: var(--text-primary);
     background-color: var(--bg-canvas);
     font-synthesis: none;
@@ -272,8 +276,37 @@
   }
 
   body {
+    margin: 0;
+    font-size: 13px;
     color: var(--text-primary);
     background-color: var(--bg-canvas);
+    -webkit-user-select: none;
+    user-select: none;
+  }
+
+  #root {
+    display: flex;
+    flex-direction: column;
+    height: 100vh;
+    overflow: hidden;
+  }
+
+  input,
+  textarea,
+  [contenteditable]:not([contenteditable="false"]) {
+    -webkit-user-select: text;
+    user-select: text;
+  }
+
+  svg {
+    flex-shrink: 0;
+  }
+
+  #root:has([data-photo-review="true"]:not([hidden])):not(
+      :has([hidden] [data-photo-review="true"])
+    )
+    > .window-titlebar-default {
+    display: none;
   }
 
   /* Token-driven Custom Scrollbars */

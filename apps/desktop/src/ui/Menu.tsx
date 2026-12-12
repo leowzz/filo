@@ -183,16 +183,29 @@ export function MenuPanel({
       }
     };
 
+    const handleScroll = (event: Event) => {
+      const target = event.target as Node | null;
+      if (target) {
+        if (menuRef.current?.contains(target)) return;
+        for (const portalEl of subPortalsRef.current) {
+          if (portalEl.isConnected && portalEl.contains(target)) {
+            return;
+          }
+        }
+      }
+      onCloseRef.current();
+    };
+
     window.addEventListener("pointerdown", handlePointerDown, true);
     window.addEventListener("keydown", handleKeyDown);
     window.addEventListener("resize", updatePosition);
-    window.addEventListener("scroll", onCloseRef.current, true);
+    window.addEventListener("scroll", handleScroll, true);
     return () => {
       window.cancelAnimationFrame(frame);
       window.removeEventListener("pointerdown", handlePointerDown, true);
       window.removeEventListener("keydown", handleKeyDown);
       window.removeEventListener("resize", updatePosition);
-      window.removeEventListener("scroll", onCloseRef.current, true);
+      window.removeEventListener("scroll", handleScroll, true);
     };
   }, [ignoreOutsideRef, open, updatePosition]);
 

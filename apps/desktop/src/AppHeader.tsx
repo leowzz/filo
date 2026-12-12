@@ -31,7 +31,7 @@ import {
   useNativeBrowserMenu,
   type BrowserAction,
 } from "./BrowserActionsMenu";
-import { useDirectoryRefresh } from "./useDirectoryRefresh";
+import { useDirectoryRefresh } from "@/hooks/useDirectoryRefresh";
 import { useBrowser } from "./store";
 import { TransferTasksMenu } from "./TransferTasksMenu";
 import { canCutVolume, canWriteVolume } from "./fileClipboard";
@@ -173,7 +173,7 @@ export function AppHeader({
   const remote = Boolean(volume && volume.root.type !== "local");
   const canWrite = canWriteVolume(volume);
   const canCut = canCutVolume(volume);
-  const refresh = useDirectoryRefresh(parent, remote, browsing);
+  const refresh = useDirectoryRefresh({ parent, remote, active: browsing });
 
   const actions: BrowserAction[] = [
     {

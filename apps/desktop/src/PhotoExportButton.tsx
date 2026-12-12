@@ -2,6 +2,7 @@ import { useRef, useState } from "react";
 import { Check, FolderOpen, FolderOutput, X } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { getIpcErrorMessage } from "@/lib/ipc";
+import { queryKeys } from "@/lib/queryKeys";
 import { StorageDirectoryPicker } from "./StorageDirectoryPicker";
 import {
   pickPhotoDirectory,
@@ -101,7 +102,7 @@ export function PhotoExportButton({
       const directory = await pickPhotoDirectory(false, "选择 RAW 导出目录");
       if (!directory) return;
       addDirectory(directory);
-      await client.invalidateQueries({ queryKey: ["volumes"] });
+      await client.invalidateQueries({ queryKey: queryKeys.volumes() });
     } catch (err) {
       setError(getIpcErrorMessage(err));
     } finally {
@@ -126,7 +127,7 @@ export function PhotoExportButton({
         setProgress,
       );
       setResult(exported);
-      await client.invalidateQueries({ queryKey: ["photo-reviews"] });
+      await client.invalidateQueries({ queryKey: queryKeys.reviewCatalog() });
     } catch (err) {
       setError(getIpcErrorMessage(err));
     } finally {

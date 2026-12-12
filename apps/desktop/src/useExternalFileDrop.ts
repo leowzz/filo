@@ -46,7 +46,9 @@ export function useExternalFileDrop({
           x < rect.right &&
           y >= rect.top &&
           y < rect.bottom;
-        const blocked = !!document.querySelector('dialog[open], [role="menu"]');
+        const blocked = !!document.querySelector(
+          'dialog[open], [role="dialog"], [role="menu"]',
+        );
         if (payload.type === "drop") {
           setHovering(false);
           if (inside && !blocked) handleDrop(payload.paths);

@@ -8,7 +8,7 @@ import {
   useState,
   type FormEvent,
 } from "react";
-import { useGlobalShortcuts, useTransfersFeed } from "@/hooks";
+import { useFileSelection, useGlobalShortcuts, useTransfersFeed } from "@/hooks";
 import { isTauri, queryKeys } from "@/lib";
 import {
   SIDEBAR_WIDTH_DEFAULT,
@@ -66,7 +66,6 @@ import {
 } from "./types";
 import { UploadDialog } from "./UploadDialog";
 import { useDirectoryQuery } from "./useDirectoryQuery";
-import { useFileSelection } from "./useFileSelection";
 import {
   canCutVolume,
   canWriteVolume,
@@ -76,7 +75,11 @@ import {
   type FileClipboard,
 } from "./fileClipboard";
 import { AppHeader } from "./AppHeader";
-import { FileBrowser } from "./FileBrowser";
+import {
+  FILE_HEADER_HEIGHT,
+  FILE_ROW_HEIGHT,
+  FileBrowser,
+} from "./FileBrowser";
 import { browserRows } from "./browserRows";
 import { BrowserViewOptions } from "./DirectoryMenu";
 import { OverviewPage } from "./OverviewPage";
@@ -399,8 +402,8 @@ export default function App() {
       ),
     [entries, useGroups],
   );
-  const selection = useFileSelection(
-    JSON.stringify([
+  const selection = useFileSelection({
+    scope: JSON.stringify([
       page,
       parent.volume_id,
       path,
@@ -409,9 +412,11 @@ export default function App() {
       sort,
       sortDir,
     ]),
-    entryPaths,
+    paths: entryPaths,
     rowPaths,
-  );
+    rowHeight: FILE_ROW_HEIGHT,
+    headerHeight: FILE_HEADER_HEIGHT,
+  });
   const { setSelection, selectedPaths } = selection;
 
   const selectedEntries = useMemo(
@@ -908,8 +913,13 @@ export default function App() {
     enabled: true,
     handlers: {
       onCommandPalette: () => {
+        const ui = useUiStore.getState();
+        if (ui.commandPaletteOpen) {
+          ui.setCommandPaletteOpen(false);
+          return;
+        }
         if (anyLocalOverlayOpen || hasAnyOpenDialog()) return;
-        useUiStore.getState().toggleCommandPalette();
+        ui.setCommandPaletteOpen(true);
       },
       onEditPath: () => {
         if (anyLocalOverlayOpen || hasAnyOpenDialog()) return;
@@ -947,7 +957,11 @@ export default function App() {
       },
       onOpenSettings: () => {
         if (anyLocalOverlayOpen || hasAnyOpenDialog()) return;
-        setPage("settings");
+        if (page === "photo-review" || page === "photo-library") {
+          useBrowser.getState().openReviewSettings();
+        } else {
+          setPage("settings");
+        }
       },
       onCopy: () => {
         if (anyLocalOverlayOpen || hasAnyOpenDialog()) return;
@@ -1053,7 +1067,7 @@ export default function App() {
       });
       if (!session) return;
       await client.fetchQuery({
-        queryKey: ["photo-reviews"],
+        queryKey: queryKeys.reviewCatalog(),
         queryFn: reviewApi.catalog,
         staleTime: 0,
       });
@@ -1099,7 +1113,7 @@ export default function App() {
   }, [client, entriesQuery]);
 
   return (
-    <div className="app-shell flex w-screen overflow-hidden bg-surface text-primary">
+    <div className="app-shell flex min-h-0 w-screen flex-1 overflow-hidden bg-surface text-primary">
       {updater.busy && <UpdateProgressDialog updater={updater} />}
 
       <SplitPane
@@ -1373,6 +1387,7 @@ export default function App() {
           {page === "transfers" && (
             <TransfersPage
               volumes={volumes}
+              uploadIds={uploadIds}
               onOpenDirectory={openTransferDirectory}
             />
           )}

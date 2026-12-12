@@ -1,6 +1,7 @@
-import { useCallback, useState } from "react";
+import { Fragment, useCallback, useState } from "react";
 import {
   Check,
+  Cloud,
   Copy,
   Download,
   ExternalLink,
@@ -8,6 +9,7 @@ import {
   Folder,
   HardDrive,
   Layers,
+  Network,
   ShieldCheck,
   X,
 } from "lucide-react";
@@ -42,6 +44,26 @@ function resolveCopyPath(
   }
   const base = (volume.root.path || "/").replace(/\/+$/, "");
   return logical ? `${base}/${logical}` : base || "/";
+}
+
+function VolumeRootIcon({ volume }: { volume: Volume }) {
+  if (volume.root.type === "s3") {
+    return <Cloud size={20} strokeWidth={1.6} className="text-accent" />;
+  }
+  if (volume.root.type === "remote") {
+    return <Network size={20} strokeWidth={1.6} className="text-accent" />;
+  }
+  return <HardDrive size={20} strokeWidth={1.6} className="text-accent" />;
+}
+
+function renderWrappablePath(path: string) {
+  const parts = path.split(/([\\/])/);
+  return parts.map((part, index) => (
+    <Fragment key={index}>
+      {part}
+      {part === "/" || part === "\\" ? <wbr /> : null}
+    </Fragment>
+  ));
 }
 
 export function DetailsPanel({
@@ -181,7 +203,7 @@ export function DetailsPanel({
             <div className="min-w-0">
               <h3
                 title={selected.name}
-                className="break-all text-[13px] font-semibold leading-snug text-primary line-clamp-2"
+                className="break-words text-[13px] font-semibold leading-snug text-primary line-clamp-2"
               >
                 {selected.name}
               </h3>
@@ -207,7 +229,7 @@ export function DetailsPanel({
               ) : currentDirectory ? (
                 <Folder size={20} strokeWidth={1.6} className="text-accent" />
               ) : (
-                <HardDrive size={20} strokeWidth={1.6} className="text-accent" />
+                <VolumeRootIcon volume={volume} />
               )}
             </div>
             <div className="min-w-0 flex-1">
@@ -217,7 +239,7 @@ export function DetailsPanel({
                     ? `已选择 ${selectedEntries.length} 项`
                     : (selected?.name ?? currentDirectory ?? volume.name)
                 }
-                className="break-all text-[13px] font-semibold leading-snug text-primary line-clamp-2"
+                className="break-words text-[13px] font-semibold leading-snug text-primary line-clamp-2"
               >
                 {multipleSelected
                   ? `已选择 ${selectedEntries.length} 项`
@@ -392,7 +414,9 @@ export function DetailsPanel({
                 title="点击复制完整路径"
                 className="group flex w-full cursor-pointer items-start justify-between gap-2 rounded-[var(--radius-sm)] border border-subtle bg-surface px-2 py-1.5 text-left font-mono text-[11px] leading-relaxed text-secondary transition-colors hover:border-default hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-ring)]"
               >
-                <span className="min-w-0 flex-1 break-all">{displayPath}</span>
+                <span className="min-w-0 flex-1 break-words">
+                  {renderWrappablePath(displayPath)}
+                </span>
                 <span className="mt-0.5 shrink-0 text-muted group-hover:text-primary">
                   {copied ? (
                     <Check size={12} className="text-success" />

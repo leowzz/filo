@@ -38,7 +38,6 @@ import { browserRows } from "./browserRows";
 import { DirectoryMenu, type MenuPosition } from "./DirectoryMenu";
 import { BucketPrefixNavigation } from "./BucketPrefixNavigation";
 import { EntryThumbnail } from "@/features/browser/EntryThumbnail";
-import { useFileSelection as useModernFileSelection } from "@/hooks/useFileSelection";
 import { useVirtualList } from "@/hooks/useVirtualList";
 import { formatBytes, formatDateTime } from "@/lib/format";
 import {
@@ -64,8 +63,6 @@ export type { EntrySort } from "./types";
 
 export const FILE_ROW_HEIGHT = 34;
 export const FILE_HEADER_HEIGHT = 32;
-
-const EMPTY_STRING_ARRAY: string[] = [];
 
 export type FileSelectionController = {
   areaRef: RefObject<HTMLDivElement | null>;
@@ -168,30 +165,7 @@ export function FileBrowser({
     [entries, useGroups],
   );
 
-  // Fallback hook keeps standalone FileBrowser instances on bug-free selection with ROW_HEIGHT = 34.
-  const entryPaths = useMemo(
-    () =>
-      externalSelection
-        ? EMPTY_STRING_ARRAY
-        : entries.map((entry) => entry.locator.logical_path),
-    [entries, externalSelection],
-  );
-  const visualRowPaths = useMemo(
-    () =>
-      externalSelection
-        ? EMPTY_STRING_ARRAY
-        : displayRows.map((row) => row.entry?.locator.logical_path ?? null),
-    [displayRows, externalSelection],
-  );
-  const fallbackSelection = useModernFileSelection({
-    scope: `${volume.id}\0${path}\0${sort}`,
-    paths: entryPaths,
-    rowPaths: visualRowPaths,
-    rowHeight: FILE_ROW_HEIGHT,
-    headerHeight: FILE_HEADER_HEIGHT,
-  });
-
-  const selection = externalSelection ?? fallbackSelection;
+  const selection = externalSelection;
   const { selectedPaths } = selection;
   const selectedEntries = externalSelectedEntries;
 
@@ -201,11 +175,16 @@ export function FileBrowser({
       ? volumeSort.sortDir
       : defaultSortDirection(sort));
 
+  const visibleSortColumn: SortableColumn =
+    sort === "provider" ? "name" : sort;
+  const visibleSortDir: SortDirection =
+    sort === "provider" ? "asc" : effectiveSortDir;
+
   const handleSortClick = useCallback(
     (column: SortableColumn) => {
       const nextDir: SortDirection =
-        sort === column
-          ? effectiveSortDir === "asc"
+        visibleSortColumn === column
+          ? visibleSortDir === "asc"
             ? "desc"
             : "asc"
           : defaultSortDirection(column);
@@ -216,7 +195,14 @@ export function FileBrowser({
         setSort(column, nextDir);
       }
     },
-    [effectiveSortDir, onSortChange, setSort, setVolumeSort, sort, volume.id],
+    [
+      onSortChange,
+      setSort,
+      setVolumeSort,
+      visibleSortColumn,
+      visibleSortDir,
+      volume.id,
+    ],
   );
 
   // Supports clicking inline row Preview button even when row wasn't selected yet.
@@ -310,7 +296,7 @@ export function FileBrowser({
   ]);
 
   const renderSortIcon = (column: SortableColumn) => {
-    if (sort !== column) {
+    if (visibleSortColumn !== column) {
       return (
         <ArrowUpDown
           size={11}
@@ -319,7 +305,7 @@ export function FileBrowser({
         />
       );
     }
-    return effectiveSortDir === "asc" ? (
+    return visibleSortDir === "asc" ? (
       <ArrowUp size={12} strokeWidth={2} className="text-accent" />
     ) : (
       <ArrowDown size={12} strokeWidth={2} className="text-accent" />
@@ -329,8 +315,8 @@ export function FileBrowser({
   const getAriaSort = (
     column: SortableColumn,
   ): "ascending" | "descending" | "none" => {
-    if (sort !== column) return "none";
-    return effectiveSortDir === "asc" ? "ascending" : "descending";
+    if (visibleSortColumn !== column) return "none";
+    return visibleSortDir === "asc" ? "ascending" : "descending";
   };
 
   const isEmpty =
@@ -494,9 +480,13 @@ export function FileBrowser({
                       <button
                         type="button"
                         onClick={() => handleSortClick("name")}
-                        className="group/col flex h-full w-full cursor-pointer items-center gap-1.5 border-0 bg-transparent px-3 text-[11px] font-medium tracking-wider text-muted uppercase transition-colors hover:text-primary focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-[var(--accent)]"
+                        className="group/col flex h-full w-full cursor-pointer items-center justify-start gap-1.5 border-0 bg-transparent px-3 text-[11px] font-medium tracking-wider text-muted uppercase transition-colors hover:text-primary focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-[var(--accent)]"
                       >
-                        <span className={cn(sort === "name" && "text-primary")}>
+                        <span
+                          className={cn(
+                            visibleSortColumn === "name" && "text-primary",
+                          )}
+                        >
                           名称
                         </span>
                         {renderSortIcon("name")}
@@ -512,7 +502,11 @@ export function FileBrowser({
                         className="group/col flex h-full w-full cursor-pointer items-center justify-end gap-1.5 border-0 bg-transparent px-3 text-[11px] font-medium tracking-wider text-muted uppercase transition-colors hover:text-primary focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-[var(--accent)]"
                       >
                         {renderSortIcon("size")}
-                        <span className={cn(sort === "size" && "text-primary")}>
+                        <span
+                          className={cn(
+                            visibleSortColumn === "size" && "text-primary",
+                          )}
+                        >
                           大小
                         </span>
                       </button>
@@ -527,10 +521,12 @@ export function FileBrowser({
                       <button
                         type="button"
                         onClick={() => handleSortClick("modified")}
-                        className="group/col flex h-full w-full cursor-pointer items-center gap-1.5 border-0 bg-transparent px-3 text-[11px] font-medium tracking-wider text-muted uppercase transition-colors hover:text-primary focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-[var(--accent)]"
+                        className="group/col flex h-full w-full cursor-pointer items-center justify-start gap-1.5 border-0 bg-transparent px-3 text-[11px] font-medium tracking-wider text-muted uppercase transition-colors hover:text-primary focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-[var(--accent)]"
                       >
                         <span
-                          className={cn(sort === "modified" && "text-primary")}
+                          className={cn(
+                            visibleSortColumn === "modified" && "text-primary",
+                          )}
                         >
                           修改时间
                         </span>

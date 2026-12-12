@@ -52,25 +52,10 @@ export {
 } from "./clipboardStore";
 
 export {
-  useFavoritesStore,
-  sameFavoriteFolder,
-  selectFavorites,
-  selectIsFavorite,
-  type FavoriteFolder,
-  type FavoriteTarget,
-  type FavoritesState,
-} from "./favoritesStore";
-
-export {
   useUiStore,
   selectTheme,
   selectCommandPaletteOpen,
-  selectActiveDialog,
   selectSearchFocusTrigger,
   selectPathEditTrigger,
-  selectToasts,
   type ThemePreference,
-  type ActiveDialog,
-  type ToastTone,
-  type ToastItem,
 } from "./uiStore";

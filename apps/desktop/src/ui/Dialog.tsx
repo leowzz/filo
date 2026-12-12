@@ -195,6 +195,7 @@ export function Dialog({
         <div
           ref={panelRef}
           role="dialog"
+          data-open="true"
           aria-modal="true"
           aria-labelledby={titleId}
           aria-describedby={description ? descriptionId : undefined}

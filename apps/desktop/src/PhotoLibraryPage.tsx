@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import { formatDateTime } from "@/lib/format";
 import { getIpcErrorMessage, isDesktopAvailable } from "@/lib/ipc";
+import { queryKeys } from "@/lib/queryKeys";
 import {
   pickPhotoDirectory,
   reviewApi,
@@ -202,7 +203,7 @@ export function PhotoLibraryPage() {
   const client = useQueryClient();
   const desktopAvailable = isDesktopAvailable();
   const query = useQuery({
-    queryKey: ["photo-reviews"],
+    queryKey: queryKeys.reviewCatalog(),
     queryFn: reviewApi.catalog,
     refetchOnWindowFocus: false,
   });
@@ -252,7 +253,7 @@ export function PhotoLibraryPage() {
   useEffect(() => () => clearTimeout(timer.current), []);
 
   const refresh = useCallback(async () => {
-    await client.invalidateQueries({ queryKey: ["photo-reviews"] });
+    await client.invalidateQueries({ queryKey: queryKeys.reviewCatalog() });
   }, [client]);
 
   const sync = useCallback(
@@ -281,7 +282,7 @@ export function PhotoLibraryPage() {
 
   const saved = useCallback(
     (photo: Photo) => {
-      client.setQueryData<PhotoCatalog>(["photo-reviews"], (old) =>
+      client.setQueryData<PhotoCatalog>(queryKeys.reviewCatalog(), (old) =>
         old
           ? {
               ...old,
@@ -579,7 +580,7 @@ export function PhotoLibraryPage() {
           setOpen(false);
           setSelected(id);
           setReview(true);
-          void client.invalidateQueries({ queryKey: ["volumes"] });
+          void client.invalidateQueries({ queryKey: queryKeys.volumes() });
         }}
       />
     </section>

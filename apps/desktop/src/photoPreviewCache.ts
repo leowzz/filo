@@ -392,12 +392,8 @@ export class PhotoPreviewCache {
       const value = await this.load(...request.args);
       const [, original, thumbnail] = request.args;
 
-      // Drop background work that became stale after exiting review.
-      const isStaleForeground =
-        !thumbnail &&
-        !this.priorityKeys.has(request.key) &&
-        request.generation < this.generation - 2;
-      if (isStaleForeground && this.currentPhotoId === null) {
+      // Drop preview work if the user already exited darkroom review.
+      if (!thumbnail && this.currentPhotoId === null) {
         request.resolve(value);
         return;
       }
@@ -406,6 +402,13 @@ export class PhotoPreviewCache {
       const decoded = thumbnail
         ? undefined
         : await this.decode(value, objectUrl).catch(() => undefined);
+
+      // Re-check after async decode so exited darkroom sessions never leak Blob ObjectURLs.
+      if (!thumbnail && this.currentPhotoId === null) {
+        revokePreviewObjectUrl(objectUrl);
+        request.resolve(value);
+        return;
+      }
 
       const bucket = this.bucketFor(request.args);
       const existing = bucket.get(request.key);

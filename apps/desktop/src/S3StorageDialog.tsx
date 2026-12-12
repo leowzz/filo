@@ -11,6 +11,7 @@ import {
   DialogFooter,
   Input,
   Select,
+  cn,
 } from "@/ui";
 import { api, errorMessage } from "./api";
 import { RequiredMark } from "./components";
@@ -368,7 +369,12 @@ export function S3Form({
             />
           </div>
 
-          <div className="flex flex-col gap-1.5">
+          <div
+            className={cn(
+              "flex flex-col gap-1.5",
+              provider === "generic" && "sm:col-span-2",
+            )}
+          >
             <label className="text-[12px] font-medium text-primary">
               目录前缀（Prefix，可选）
             </label>

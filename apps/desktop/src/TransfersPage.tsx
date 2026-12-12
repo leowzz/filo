@@ -41,6 +41,7 @@ import {
   isTerminalTransfer,
   sortTransfers,
   transferDirection,
+  transferOperationLabel,
   transferStateLabels,
   transferSummary,
   updateTransfer,
@@ -75,9 +76,11 @@ function isFailedCategory(job: TransferJob): boolean {
 
 export function TransfersPage({
   volumes,
+  uploadIds,
   onOpenDirectory,
 }: {
   volumes: Volume[];
+  uploadIds?: Set<string>;
   onOpenDirectory: (job: TransferJob) => Promise<string | null | void>;
 }) {
   const client = useQueryClient();
@@ -231,7 +234,10 @@ export function TransfersPage({
   }, [allJobs, filter, search]);
 
   const summary = transferSummary(allJobs);
-  const emptyUploadSet = useMemo(() => new Set<string>(), []);
+  const effectiveUploadIds = useMemo(
+    () => uploadIds ?? new Set<string>(),
+    [uploadIds],
+  );
 
   const handleClearCompleted = () => {
     const terminalIds = allJobs
@@ -386,7 +392,16 @@ export function TransfersPage({
               const destinationName = job.destination.logical_path
                 .split("/")
                 .at(-1);
-              const direction = transferDirection(job, volumes, emptyUploadSet);
+              const direction = transferDirection(
+                job,
+                volumes,
+                effectiveUploadIds,
+              );
+              const operation = transferOperationLabel(
+                job,
+                volumes,
+                effectiveUploadIds,
+              );
               const fileLocations =
                 job.kind === "move"
                   ? [job.destination]
@@ -451,10 +466,12 @@ export function TransfersPage({
                           title={filename}
                           className="truncate text-[13px] font-medium text-primary"
                         >
-                          {job.kind === "copy" ? "复制" : "移动"} · {filename}
+                          {operation} · {filename}
                         </span>
                         <Badge size="xs" tone={stateBadgeTone(job.state)}>
-                          {transferStateLabels[job.state]}
+                          {job.state === "running"
+                            ? `${operation}中`
+                            : transferStateLabels[job.state]}
                         </Badge>
                       </div>
                       <div className="mt-0.5 flex flex-wrap items-center gap-1.5 font-mono text-[11px] text-muted">
@@ -566,7 +583,11 @@ export function TransfersPage({
 
                   {isActive ? (
                     <div className="pl-9">
-                      <TransferProgress showSpeed job={job} />
+                      <TransferProgress
+                        showSpeed
+                        job={job}
+                        operation={operation}
+                      />
                     </div>
                   ) : null}
 

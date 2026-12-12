@@ -39,14 +39,14 @@ export function EntryIcon({
       <Folder
         size={size}
         strokeWidth={1.75}
-        className="folder-icon shrink-0 text-accent"
+        className="shrink-0 text-accent"
         fill="currentColor"
         fillOpacity="0.18"
       />
     );
   if (entry.kind === "symlink")
     return (
-      <Link2 size={size} strokeWidth={1.75} className="muted shrink-0 text-muted" />
+      <Link2 size={size} strokeWidth={1.75} className="shrink-0 text-muted" />
     );
   const ext = entry.name.split(".").pop()?.toLowerCase() ?? "";
   if (
@@ -58,7 +58,7 @@ export function EntryIcon({
       <FileImage
         size={size}
         strokeWidth={1.75}
-        className="image-icon shrink-0"
+        className="shrink-0 text-[#a584bd]"
       />
     );
   if (
@@ -81,7 +81,7 @@ export function EntryIcon({
       <FileCode2
         size={size}
         strokeWidth={1.75}
-        className="code-icon shrink-0"
+        className="shrink-0 text-[#b39438]"
       />
     );
   if (["zip", "gz", "tar", "7z", "rar"].includes(ext))
@@ -89,7 +89,7 @@ export function EntryIcon({
       <FileArchive
         size={size}
         strokeWidth={1.75}
-        className="archive-icon shrink-0"
+        className="shrink-0 text-[#8b929b]"
       />
     );
   if (["md", "txt", "pdf", "docx"].includes(ext))
@@ -97,10 +97,10 @@ export function EntryIcon({
       <FileText
         size={size}
         strokeWidth={1.75}
-        className="text-icon shrink-0"
+        className="shrink-0 text-[#8b9ca9]"
       />
     );
-  return <File size={size} strokeWidth={1.75} className="muted shrink-0 text-muted" />;
+  return <File size={size} strokeWidth={1.75} className="shrink-0 text-muted" />;
 }
 
 export function formatSize(size: number | null) {

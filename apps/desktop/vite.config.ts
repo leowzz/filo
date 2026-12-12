@@ -13,6 +13,9 @@ export default defineConfig({
       "@": srcDir,
     },
   },
+  optimizeDeps: {
+    include: ["highlight.js"],
+  },
   server: { port: 1420, strictPort: true },
   clearScreen: false,
 });

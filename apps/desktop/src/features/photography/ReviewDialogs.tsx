@@ -2,6 +2,7 @@ import { Button, Dialog, DialogBody, DialogFooter, Kbd } from "@/ui";
 
 const SHORTCUT_GROUPS: Array<{
   title: string;
+  span?: boolean;
   items: Array<{ keys: string[]; desc: string }>;
 }> = [
   {
@@ -20,23 +21,24 @@ const SHORTCUT_GROUPS: Array<{
   {
     title: "初选标记与星级",
     items: [
-      { keys: ["C"], desc: "标记为 留用（也可按 P）" },
-      { keys: ["X"], desc: "标记为 排除" },
+      { keys: ["C", "P"], desc: "标记为留用" },
+      { keys: ["X"], desc: "标记为排除" },
       { keys: ["U"], desc: "清除旗标（设为未标）" },
       { keys: ["1", "–", "5"], desc: "设置 1 至 5 星评级" },
       { keys: ["0"], desc: "清除星级" },
-      { keys: ["[", "]"], desc: "降一星 / 升一星（按住 Shift 自动下一张）" },
+      { keys: ["[", "]"], desc: "降一星 / 升一星（Shift 自动前进）" },
       { keys: ["⌘", "Z"], desc: "撤销上一步标记" },
     ],
   },
   {
     title: "缩放与平移",
+    span: true,
     items: [
-      { keys: ["Space"], desc: "循环切换 适应 / 100% / 200%（也可按 Z）" },
+      { keys: ["Space", "Z"], desc: "循环切换 适应 / 100% / 200%" },
       { keys: ["⌘", "0"], desc: "适应窗口" },
       { keys: ["⌘", "1"], desc: "100% 原始像素（居中于对焦点）" },
       { keys: ["⌘", "2"], desc: "200% 细节放大" },
-      { keys: ["滚轮"], desc: "在大图画布平滑缩放；放大后拖拽平移" },
+      { keys: ["滚轮"], desc: "大图画布平滑缩放，放大后拖拽平移" },
     ],
   },
 ];
@@ -59,17 +61,34 @@ export function ReviewHelpDialog({
     >
       <DialogBody className="grid gap-5 md:grid-cols-2">
         {SHORTCUT_GROUPS.map((group) => (
-          <div key={group.title} className="flex flex-col gap-2">
+          <div
+            key={group.title}
+            className={
+              group.span
+                ? "flex flex-col gap-2 md:col-span-2"
+                : "flex flex-col gap-2"
+            }
+          >
             <h3 className="text-[11px] font-semibold uppercase tracking-wider text-muted">
               {group.title}
             </h3>
-            <div className="flex flex-col divide-y divide-subtle rounded-[var(--radius-md)] border border-subtle bg-surface/60">
+            <div
+              className={
+                group.span
+                  ? "grid divide-y divide-subtle rounded-[var(--radius-md)] border border-subtle bg-surface/60 md:grid-cols-2 md:divide-y-0"
+                  : "flex flex-col divide-y divide-subtle rounded-[var(--radius-md)] border border-subtle bg-surface/60"
+              }
+            >
               {group.items.map((item) => (
                 <div
                   key={item.desc}
-                  className="flex items-center justify-between gap-3 px-3 py-2 text-[12px]"
+                  className={
+                    group.span
+                      ? "flex items-center justify-between gap-3 border-subtle px-3 py-2 text-[12px] md:border-b md:odd:border-r md:last:border-b-0 md:[&:nth-last-child(2):nth-child(odd)]:border-b-0"
+                      : "flex items-center justify-between gap-3 px-3 py-2 text-[12px]"
+                  }
                 >
-                  <span className="text-secondary">{item.desc}</span>
+                  <span className="min-w-0 text-secondary">{item.desc}</span>
                   <Kbd keys={item.keys} className="shrink-0" />
                 </div>
               ))}

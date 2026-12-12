@@ -215,6 +215,7 @@ export function CommandPalette({
   };
 
   const handleInputKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
+    if (event.nativeEvent.isComposing) return;
     if (event.key === "ArrowDown") {
       event.preventDefault();
       moveSelection(1);
@@ -247,6 +248,8 @@ export function CommandPalette({
     >
       <div
         role="dialog"
+        data-open="true"
+        data-command-palette="true"
         aria-modal="true"
         aria-label="命令面板"
         className={cn(

@@ -25,6 +25,7 @@ export function Switch({
   disabled = false,
   id,
   className,
+  onClick,
   ref,
   ...props
 }: SwitchProps) {
@@ -32,15 +33,15 @@ export function Switch({
   const switchId = id ?? generatedId;
   const labelId = `${switchId}-label`;
 
-  const trackClass = size === "sm" ? "h-4 w-7" : "h-5 w-9";
+  const trackClass = size === "sm" ? "h-[16px] w-[28px]" : "h-[20px] w-[36px]";
   const thumbClass =
     size === "sm"
       ? checked
-        ? "h-3 w-3 translate-x-3.5"
-        : "h-3 w-3 translate-x-0.5"
+        ? "h-[12px] w-[12px] translate-x-[13px]"
+        : "h-[12px] w-[12px] translate-x-[1px]"
       : checked
-        ? "h-4 w-4 translate-x-[18px]"
-        : "h-4 w-4 translate-x-0.5";
+        ? "h-[16px] w-[16px] translate-x-[17px]"
+        : "h-[16px] w-[16px] translate-x-[1px]";
 
   const control = (
     <button
@@ -51,8 +52,10 @@ export function Switch({
       aria-checked={checked}
       aria-labelledby={label ? labelId : props["aria-labelledby"]}
       disabled={disabled}
-      onClick={() => {
-        if (!disabled) {
+      {...props}
+      onClick={(event) => {
+        onClick?.(event);
+        if (!event.defaultPrevented && !disabled) {
           onCheckedChange(!checked);
         }
       }}
@@ -64,7 +67,6 @@ export function Switch({
         trackClass,
         !label && !description ? className : undefined,
       )}
-      {...props}
     >
       <span
         aria-hidden="true"

@@ -169,7 +169,7 @@ export function ContentSearchDialog({
   );
 
   const handleKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
-    if (hits.length === 0) return;
+    if (event.nativeEvent.isComposing || hits.length === 0) return;
     if (event.key === "ArrowDown") {
       event.preventDefault();
       setActiveIndex((prev) => (prev + 1) % hits.length);
@@ -227,6 +227,7 @@ export function ContentSearchDialog({
             value={query}
             onChange={(event) => setQuery(event.target.value)}
             onKeyDown={(event) => {
+              if (event.nativeEvent.isComposing) return;
               if (
                 event.key === "Enter" &&
                 hits.length > 0 &&
@@ -383,14 +384,14 @@ export function ContentSearchDialog({
                     onMouseEnter={() => setActiveIndex(index)}
                     onClick={() => openHit(index)}
                     className={cn(
-                      "flex w-full cursor-pointer flex-col gap-1 rounded-[var(--radius-sm)] border border-transparent px-3 py-2 text-left transition-colors duration-[var(--duration-fast)] outline-none",
+                      "flex w-full min-w-0 cursor-pointer flex-col items-stretch justify-start gap-1 rounded-[var(--radius-sm)] border border-transparent px-3 py-2 text-left transition-colors duration-[var(--duration-fast)] outline-none",
                       isActive
                         ? "border-subtle bg-accent-soft/75"
                         : "bg-transparent hover:bg-hover",
                     )}
                   >
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex min-w-0 items-center gap-1.5 truncate">
+                    <div className="flex w-full min-w-0 items-center justify-between gap-2">
+                      <div className="flex min-w-0 flex-1 items-center gap-1.5">
                         <span className="truncate text-[12px] font-semibold text-primary">
                           {file}
                         </span>
@@ -412,7 +413,7 @@ export function ContentSearchDialog({
                         )}
                       </span>
                     </div>
-                    <p className="m-0 truncate font-mono text-[11px] leading-relaxed text-secondary">
+                    <p className="m-0 w-full min-w-0 truncate font-mono text-[11px] leading-relaxed text-secondary">
                       {renderHighlightedSnippet(hit.snippet, submittedQuery)}
                     </p>
                   </button>

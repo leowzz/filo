@@ -193,6 +193,7 @@ export function Popover({
     const handleKeyDown = (event: KeyboardEvent) => {
       if (closeOnEscape && event.key === "Escape") {
         event.preventDefault();
+        event.stopPropagation();
         setOpen(false);
       }
     };

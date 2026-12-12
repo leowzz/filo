@@ -24,6 +24,7 @@ import { TransferProgress } from "./TransferProgress";
 import {
   sortTransfers,
   transferDirection,
+  transferOperationLabel,
   transferPercent,
   transferStateLabels,
   transferSummary,
@@ -315,14 +316,7 @@ export function TransferTasksMenu({
 
             {visible.map((job, index) => {
               const direction = transferDirection(job, volumes, uploadIds);
-              const operation =
-                direction === "upload"
-                  ? "上传"
-                  : direction === "download"
-                    ? "下载"
-                    : job.kind === "move"
-                      ? "移动"
-                      : "复制";
+              const operation = transferOperationLabel(job, volumes, uploadIds);
               const name =
                 (direction === "download" ? job.destination : job.source)
                   .logical_path.split("/")

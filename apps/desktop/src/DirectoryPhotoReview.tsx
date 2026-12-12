@@ -2,6 +2,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { AlertCircle, ArrowLeft, FolderOpen, RefreshCw } from "lucide-react";
 import { getIpcErrorMessage } from "@/lib/ipc";
+import { queryKeys } from "@/lib/queryKeys";
 import { PhotoReview } from "./PhotoReview";
 import { reviewApi, type PhotoCatalog } from "./photoApi";
 import { useReviewScan } from "./useReviewScan";
@@ -24,7 +25,7 @@ export function DirectoryPhotoReview({
   useEffect(() => setActiveSessionId(sessionId), [sessionId]);
 
   const query = useQuery({
-    queryKey: ["photo-reviews"],
+    queryKey: queryKeys.reviewCatalog(),
     queryFn: reviewApi.catalog,
     refetchOnWindowFocus: false,
   });
@@ -47,7 +48,7 @@ export function DirectoryPhotoReview({
         onBack();
         return;
       }
-      await client.invalidateQueries({ queryKey: ["photo-reviews"] });
+      await client.invalidateQueries({ queryKey: queryKeys.reviewCatalog() });
       setActiveSessionId(reopened.id);
     } catch (err) {
       setReloadError(getIpcErrorMessage(err));
@@ -147,7 +148,7 @@ export function DirectoryPhotoReview({
         onPositionSaved={() => {}}
         onReload={reload}
         onSaved={(photo) =>
-          client.setQueryData<PhotoCatalog>(["photo-reviews"], (old) =>
+          client.setQueryData<PhotoCatalog>(queryKeys.reviewCatalog(), (old) =>
             old
               ? {
                   ...old,

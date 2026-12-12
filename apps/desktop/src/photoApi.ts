@@ -274,7 +274,16 @@ async function runMockCardCopy(
         done: true,
         cancelled: true,
       });
-      throw new Error("拷卡已取消，已拷贝的完整文件已保留");
+      return {
+        files: completed,
+        bytes: copiedBytes,
+        skipped: 0,
+        renamed: 0,
+        overwritten: 0,
+        total_files: totalFiles,
+        total_bytes: totalBytes,
+        cancelled: true,
+      };
     }
     const completed = Math.round((totalFiles * step) / steps);
     const copiedBytes = Math.round((totalBytes * step) / steps);

@@ -75,7 +75,7 @@ export function SegmentedControl<T extends string>({
       onKeyDown={handleKeyDown}
       className={cn(
         "inline-flex items-center gap-0.5 rounded-[var(--radius-md)] border border-subtle bg-subtle p-0.5",
-        fullWidth && "flex w-full",
+        fullWidth ? "flex w-full" : "w-fit",
         className,
       )}
     >

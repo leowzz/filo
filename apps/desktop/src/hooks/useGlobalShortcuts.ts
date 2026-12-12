@@ -40,7 +40,16 @@ function hasOpenOverlay(): boolean {
   if (typeof document === "undefined") return false;
   return Boolean(
     document.querySelector(
-      "dialog[open], [role='dialog'][data-open='true'], [role='menu'], details[open]",
+      "dialog[open], [role='dialog'][data-open='true'], [role='dialog'], [role='menu'], details[open]",
+    ),
+  );
+}
+
+function hasOpenBlockingDialog(): boolean {
+  if (typeof document === "undefined") return false;
+  return Boolean(
+    document.querySelector(
+      "dialog[open], [role='dialog'][data-open='true']:not([data-command-palette='true'])",
     ),
   );
 }
@@ -83,7 +92,7 @@ export function useGlobalShortcuts(
 
       // Cmd/Ctrl+K works even when focused inside inputs or when command palette is open.
       if (mod && !event.altKey && !event.shiftKey && key === "k") {
-        if (ui.activeDialog !== null) return;
+        if (!ui.commandPaletteOpen && hasOpenBlockingDialog()) return;
         event.preventDefault();
         if (currentHandlers?.onCommandPalette) {
           currentHandlers.onCommandPalette();
@@ -94,7 +103,7 @@ export function useGlobalShortcuts(
       }
 
       // Do not hijack shortcuts while command palette, dialogs, menus, or inputs are active.
-      if (ui.commandPaletteOpen || ui.activeDialog !== null || hasOpenOverlay()) {
+      if (ui.commandPaletteOpen || hasOpenOverlay()) {
         return;
       }
       if (isEditableElement(event.target)) {

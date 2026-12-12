@@ -8,7 +8,7 @@ function noticeContainer() {
     container = document.createElement("div");
     container.id = "floating-notices";
     container.className =
-      "pointer-events-none fixed right-4 bottom-9 z-[var(--z-toast)] flex flex-col items-end gap-2";
+      "pointer-events-none fixed left-1/2 bottom-9 z-[var(--z-toast)] flex -translate-x-1/2 flex-col items-center gap-2";
     document.body.append(container);
   }
   return container;

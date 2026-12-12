@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { Cloud, Globe2, KeyRound, Network } from "lucide-react";
+import { queryKeys } from "@/lib/queryKeys";
 import { api } from "./api";
 import { s3Providers } from "./s3Providers";
 import type { RemoteProtocol, S3Provider, Volume } from "./types";
@@ -42,7 +43,7 @@ export function RemoteProviderIcon({ protocol }: { protocol: RemoteProtocol }) {
     protocol === "sftp" ? KeyRound : protocol === "smb" ? Network : Globe2;
   return (
     <span
-      className="storage-provider-icon remote-provider-icon"
+      className="flex h-9 w-9 shrink-0 items-center justify-center text-[#4d83b8]"
       aria-hidden="true"
     >
       <Icon size={25} strokeWidth={1.8} />
@@ -52,7 +53,10 @@ export function RemoteProviderIcon({ protocol }: { protocol: RemoteProtocol }) {
 
 export function S3ProviderIcon({ provider }: { provider: S3Provider }) {
   return (
-    <span className="storage-provider-icon" aria-hidden="true">
+    <span
+      className="flex h-9 w-9 shrink-0 items-center justify-center text-[#6d8295] [&_img]:block [&_img]:h-7 [&_img]:w-7 [&_img]:object-contain"
+      aria-hidden="true"
+    >
       {provider === "generic" ? (
         <Cloud size={26} />
       ) : (
@@ -64,7 +68,7 @@ export function S3ProviderIcon({ provider }: { provider: S3Provider }) {
 
 export function StorageTypeLabel({ volume }: { volume: Volume }) {
   const connections = useQuery({
-    queryKey: ["connections"],
+    queryKey: queryKeys.connections(),
     queryFn: api.connections,
     enabled: volume.root.type === "s3" || volume.root.type === "remote",
     staleTime: 60_000,

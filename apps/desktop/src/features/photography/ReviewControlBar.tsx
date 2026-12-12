@@ -11,11 +11,12 @@ import {
 } from "lucide-react";
 import type { Photo, PhotoFlag } from "@/photoApi";
 import { cn } from "@/ui";
-import type { ReviewMode, ZoomMode } from "./types";
+import type { ReviewMode, ReviewViewMode, ZoomMode } from "./types";
 
 export interface ReviewControlBarProps {
   photo: Photo | undefined;
   mode: ReviewMode;
+  viewMode: ReviewViewMode;
   autoAdvance: boolean;
   rawOnly: boolean;
   ratingDelay: number;
@@ -39,6 +40,7 @@ export interface ReviewControlBarProps {
 export function ReviewControlBar({
   photo,
   mode,
+  viewMode,
   autoAdvance,
   rawOnly,
   ratingDelay,
@@ -151,7 +153,14 @@ export function ReviewControlBar({
               fill={photo?.flag === "pick" ? "currentColor" : "none"}
             />
             <span>留用</span>
-            <kbd className="rounded bg-white/10 px-1 font-mono text-[10px] opacity-70">
+            <kbd
+              className={cn(
+                "rounded px-1 font-mono text-[10px]",
+                photo?.flag === "pick"
+                  ? "bg-[var(--studio-pick)]/25 font-semibold text-[#c5f7d5]"
+                  : "bg-white/10 text-[var(--studio-text-muted)]",
+              )}
+            >
               C
             </kbd>
           </button>
@@ -171,7 +180,14 @@ export function ReviewControlBar({
           >
             <X size={13} strokeWidth={2.2} />
             <span>排除</span>
-            <kbd className="rounded bg-white/10 px-1 font-mono text-[10px] opacity-70">
+            <kbd
+              className={cn(
+                "rounded px-1 font-mono text-[10px]",
+                photo?.flag === "reject"
+                  ? "bg-[var(--studio-reject)]/25 font-semibold text-[#ffd1ce]"
+                  : "bg-white/10 text-[var(--studio-text-muted)]",
+              )}
+            >
               X
             </kbd>
           </button>
@@ -232,36 +248,38 @@ export function ReviewControlBar({
         </button>
       </div>
 
-      {/* Right: Zoom presets, Auto-advance, RAW-only */}
+      {/* Right: Zoom presets (Loupe only), Auto-advance, RAW-only */}
       <div className="flex shrink-0 items-center gap-2.5">
-        <div
-          role="group"
-          aria-label="缩放比例"
-          className="hidden items-center rounded-[var(--radius-sm)] border border-[var(--studio-border)] bg-[var(--studio-canvas)] p-0.5 lg:inline-flex"
-        >
-          {(
-            [
-              ["fit", "适应"],
-              ["100", "100%"],
-              ["200", "200%"],
-            ] as const
-          ).map(([value, label]) => (
-            <button
-              key={value}
-              type="button"
-              aria-pressed={zoomMode === value}
-              onClick={() => onChangeZoomMode(value)}
-              className={cn(
-                "h-6 cursor-pointer rounded-[4px] px-2 font-mono text-[11px] tabular-nums transition-colors",
-                zoomMode === value
-                  ? "bg-[var(--studio-elevated)] text-white"
-                  : "text-[var(--studio-text-muted)] hover:text-[var(--studio-text)]",
-              )}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
+        {viewMode === "loupe" ? (
+          <div
+            role="group"
+            aria-label="缩放比例"
+            className="hidden items-center rounded-[var(--radius-sm)] border border-[var(--studio-border)] bg-[var(--studio-canvas)] p-0.5 lg:inline-flex"
+          >
+            {(
+              [
+                ["fit", "适应"],
+                ["100", "100%"],
+                ["200", "200%"],
+              ] as const
+            ).map(([value, label]) => (
+              <button
+                key={value}
+                type="button"
+                aria-pressed={zoomMode === value}
+                onClick={() => onChangeZoomMode(value)}
+                className={cn(
+                  "h-6 cursor-pointer rounded-[4px] px-2 font-mono text-[11px] tabular-nums transition-colors",
+                  zoomMode === value
+                    ? "bg-[var(--studio-elevated)] text-white"
+                    : "text-[var(--studio-text-muted)] hover:text-[var(--studio-text)]",
+                )}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        ) : null}
 
         {mode === "manual" ? (
           <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11.5px] text-[var(--studio-text-muted)] hover:text-[var(--studio-text)]">

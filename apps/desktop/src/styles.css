@@ -1,11 +1,4 @@
-@layer theme, base, legacy, components, utilities;
+@layer theme, base, components, utilities;
 @import "tailwindcss";
 @import "./styles/tokens.css";
-
-@import "./styles/base.css" layer(legacy);
-@import "./styles/shell.css" layer(legacy);
-@import "./styles/browser.css" layer(legacy);
-@import "./styles/s3-dialog.css" layer(legacy);
-@import "./styles/remote-dialog.css" layer(legacy);
-@import "./styles/photography.css" layer(legacy);
-@import "./styles/window-chrome.css" layer(legacy);
+@import "./styles/photography.css";

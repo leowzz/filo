@@ -32,9 +32,18 @@ export default function PdfPreview({ content }: { content: string }) {
 
   useEffect(() => {
     let stopped = false;
-    const binary = atob(content);
-    const data = new Uint8Array(binary.length);
-    for (let i = 0; i < binary.length; i++) data[i] = binary.charCodeAt(i);
+    let data: Uint8Array;
+    try {
+      const binary = atob(content);
+      data = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i++) data[i] = binary.charCodeAt(i);
+    } catch (e) {
+      setLoaded({
+        content,
+        error: `PDF 数据解码失败：${errorMessage(e)}`,
+      });
+      return;
+    }
     const task = getDocument({
       data,
       disableAutoFetch: true,

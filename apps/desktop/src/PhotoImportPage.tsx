@@ -310,15 +310,30 @@ function useCardCopyRunner() {
 }
 
 function CopySummaryBanner({ result }: { result: CopyDirectoryResult }) {
+  const cancelled = Boolean(result.cancelled);
   return (
     <div
       role="status"
-      className="flex flex-col gap-2 rounded-[var(--radius-md)] border border-[var(--success)]/35 bg-success-soft px-3.5 py-3 text-[12.5px] text-primary"
+      className={
+        cancelled
+          ? "flex flex-col gap-2 rounded-[var(--radius-md)] border border-[var(--warning)]/35 bg-warning-soft px-3.5 py-3 text-[12.5px] text-primary"
+          : "flex flex-col gap-2 rounded-[var(--radius-md)] border border-[var(--success)]/35 bg-success-soft px-3.5 py-3 text-[12.5px] text-primary"
+      }
     >
-      <div className="flex items-center gap-2 font-medium text-success">
-        <CheckCircle2 size={16} aria-hidden="true" />
+      <div
+        className={
+          cancelled
+            ? "flex items-center gap-2 font-medium text-warning"
+            : "flex items-center gap-2 font-medium text-success"
+        }
+      >
+        {cancelled ? (
+          <AlertTriangle size={16} aria-hidden="true" />
+        ) : (
+          <CheckCircle2 size={16} aria-hidden="true" />
+        )}
         <span>
-          {result.cancelled ? "拷卡已取消（已完成文件已保留）" : "安全拷卡完成"}
+          {cancelled ? "拷卡已取消（已完成文件已保留）" : "安全拷卡完成"}
         </span>
       </div>
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[12px] text-secondary tabular-nums">
@@ -343,11 +358,15 @@ function CopySummaryBanner({ result }: { result: CopyDirectoryResult }) {
 }
 
 function CopyProgressCard({
+  sourceLabel,
+  destination,
   progress,
   speedBps,
   cancelling,
   onCancel,
 }: {
+  sourceLabel?: string;
+  destination?: string;
   progress: CardCopyProgress | null;
   speedBps: number | null;
   cancelling: boolean;
@@ -364,20 +383,34 @@ function CopyProgressCard({
       role="status"
       className="flex flex-col gap-2.5 rounded-[var(--radius-md)] border border-default bg-subtle/70 px-3.5 py-3"
     >
-      <div className="flex items-center justify-between gap-2">
-        <span className="text-[12.5px] font-medium text-primary tabular-nums">
-          {cancelling
-            ? "正在安全取消（等待当前文件收尾）…"
-            : progress
-              ? `正在拷卡 · ${completedFiles} / ${totalFiles} 个文件`
-              : "正在扫描源目录与规划拷贝…"}
-        </span>
+      <div className="flex items-start justify-between gap-2">
+        <div className="flex min-w-0 flex-1 flex-col gap-1">
+          <span className="text-[12.5px] font-medium text-primary tabular-nums">
+            {cancelling
+              ? "正在安全取消（等待当前文件收尾）…"
+              : progress
+                ? `正在拷卡 · ${completedFiles} / ${totalFiles} 个文件`
+                : "正在扫描源目录与规划拷贝…"}
+          </span>
+          {sourceLabel && destination ? (
+            <div className="flex min-w-0 items-center gap-1.5 text-[11.5px] text-secondary">
+              <span className="shrink-0 font-medium text-primary">
+                {sourceLabel}
+              </span>
+              <ArrowRight size={12} className="shrink-0 text-muted" />
+              <code className="min-w-0 truncate font-mono text-[11px] text-muted">
+                {destination}
+              </code>
+            </div>
+          ) : null}
+        </div>
         <Button
           variant="danger"
           size="xs"
           loading={cancelling}
           leadingIcon={<Square size={11} fill="currentColor" />}
           onClick={onCancel}
+          className="shrink-0"
         >
           取消拷卡
         </Button>
@@ -529,23 +562,14 @@ export function PhotoImportPage() {
 
         {/* Active Copy Progress or Result */}
         {runner.busy ? (
-          <div className="flex flex-col gap-2">
-            {activeSourceLabel ? (
-              <div className="flex items-center gap-1.5 text-[12px] text-secondary">
-                <span className="font-medium text-primary">{activeSourceLabel}</span>
-                <ArrowRight size={13} className="text-muted" />
-                <code className="truncate font-mono text-[11.5px] text-muted">
-                  {effectiveDestination}
-                </code>
-              </div>
-            ) : null}
-            <CopyProgressCard
-              progress={runner.progress}
-              speedBps={runner.speedBps}
-              cancelling={runner.cancelling}
-              onCancel={() => void runner.cancel()}
-            />
-          </div>
+          <CopyProgressCard
+            sourceLabel={activeSourceLabel}
+            destination={effectiveDestination}
+            progress={runner.progress}
+            speedBps={runner.speedBps}
+            cancelling={runner.cancelling}
+            onCancel={() => void runner.cancel()}
+          />
         ) : null}
 
         {!runner.busy && runner.result ? (
@@ -861,6 +885,7 @@ export function PhotoImportPage() {
               value={conflictPolicy}
               options={CONFLICT_OPTIONS}
               onChange={(next) => updateSettings({ conflictPolicy: next })}
+              className="self-start"
             />
             <span className="text-[11.5px] text-muted">
               {

@@ -81,11 +81,13 @@ export function updateTransfer(current: TransferJob[] = [], job: TransferJob) {
   return current.map((item) => (item.id === job.id ? job : item));
 }
 
+const EMPTY_UPLOAD_IDS = new Set<string>();
+
 /** Native upload/download endpoints use temporary local volumes absent from the sidebar. */
 export function transferDirection(
   job: TransferJob,
   volumes: Volume[],
-  uploadIds: Set<string>,
+  uploadIds: Set<string> = EMPTY_UPLOAD_IDS,
 ) {
   if (uploadIds.has(job.id)) return "upload";
   if (job.kind === "move") return "transfer";
@@ -100,4 +102,15 @@ export function transferDirection(
   if (destinationRemote && !sourceRemote) return "upload";
   if (sourceRemote && !destinationRemote) return "download";
   return "transfer";
+}
+
+export function transferOperationLabel(
+  job: TransferJob,
+  volumes: Volume[],
+  uploadIds: Set<string> = EMPTY_UPLOAD_IDS,
+): string {
+  const direction = transferDirection(job, volumes, uploadIds);
+  if (direction === "upload") return "上传";
+  if (direction === "download") return "下载";
+  return job.kind === "move" ? "移动" : "复制";
 }
