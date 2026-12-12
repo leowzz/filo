@@ -903,6 +903,9 @@ function createInitialState(): MockState {
         file_system: "exFAT",
         volume_serial: "Z8CF-2026-8841",
         size: 128 * 1024 * 1024 * 1024, // 128 GB
+        free_bytes: Math.round(128 * 1024 * 1024 * 1024 * 0.62),
+        has_dcim: true,
+        removable: true,
       },
     ],
     searches: new Map(),
@@ -1485,7 +1488,9 @@ export async function mockInvoke<T>(
         );
       }
 
-      const direction = options.sort_dir ?? options.sortDir ?? "asc";
+      const defaultDir =
+        options.sort === "size" || options.sort === "modified" ? "desc" : "asc";
+      const direction = options.sort_dir ?? options.sortDir ?? defaultDir;
       entries = sortEntries(entries, options.sort ?? "name", direction);
 
       const offset = cursor ? Math.max(0, Number.parseInt(cursor, 10) || 0) : 0;
@@ -1847,12 +1852,27 @@ export async function mockInvoke<T>(
 
     case "copy_local_directory": {
       await new Promise((resolve) => setTimeout(resolve, 180));
+      const conflictPolicy = String(args.conflictPolicy ?? "skip_identical");
+      const totalFiles = 42;
+      const totalBytes = 1_845_493_760;
+      const skipped = conflictPolicy === "skip_identical" ? 4 : 0;
+      const renamed = conflictPolicy === "rename" ? 2 : 0;
+      const overwritten = conflictPolicy === "overwrite" ? 2 : 0;
       const result: CopyDirectoryResult = {
-        files: 42,
-        bytes: 1_845_493_760,
+        files: totalFiles - skipped,
+        bytes: totalBytes,
+        skipped,
+        renamed,
+        overwritten,
+        total_files: totalFiles,
+        total_bytes: totalBytes,
+        cancelled: false,
       };
       return result as T;
     }
+
+    case "cancel_card_copy":
+      return undefined as T;
 
     // --- Photography & Review ---
     case "photo_pick_directory": {

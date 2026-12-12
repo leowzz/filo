@@ -1183,7 +1183,10 @@ export default function App() {
           />
 
           {reviewScan.pending && (
-            <div className="review-opening" aria-label="正在打开审图">
+            <div
+              className="fixed bottom-14 left-1/2 z-[var(--z-dialog)] w-[360px] max-w-[calc(100vw-32px)] -translate-x-1/2 rounded-[var(--radius-md)] border border-default bg-elevated px-4 py-3 shadow-[var(--shadow-popover)]"
+              aria-label="正在打开审图"
+            >
               <ReviewScanStatus scan={reviewScan} />
             </div>
           )}
@@ -1238,14 +1241,13 @@ export default function App() {
               {retryAvailable && pasteRetry && !pasteRequest && (
                 <FloatingNotice duration={0}>
                   <div
-                    className="paste-retry-bar"
+                    className="flex items-center gap-2"
                     role="group"
                     aria-label="粘贴重试选项"
                   >
                     <span>{pasteRetry.summary}</span>
                     <button
                       type="button"
-                      className="secondary"
                       disabled={pasteBusy}
                       onClick={pasteSelection}
                     >
@@ -1261,15 +1263,38 @@ export default function App() {
                 entriesQuery={entriesQuery}
                 search={search}
                 sort={sort}
+                sortDir={sortDir}
                 setSort={setSort}
+                onSortChange={(nextSort, nextDir) => setSort(nextSort, nextDir)}
+                onClearSearch={() => {
+                  setSearch("");
+                  setDebouncedSearch("");
+                }}
                 selection={selection}
                 selectedEntries={selectedEntries}
                 clipboardMode={clipboard?.mode ?? null}
-                clipboardCount={clipboard?.entries.length ?? 0}
                 clipboardPaths={clipboardPaths}
-                pastePending={pasteBusy}
                 onPreview={() =>
                   setPreview({ entries: selectedEntries, siblings: entries })
+                }
+                onPreviewEntry={(entry) =>
+                  setPreview({ entries: [entry], siblings: entries })
+                }
+                onDownloadEntry={
+                  volume.root.type !== "local"
+                    ? (entry) => {
+                        if (
+                          !fileTransfer.isPending &&
+                          entry.kind === "file"
+                        ) {
+                          fileTransfer.mutate({
+                            remote: entry.locator,
+                            upload: false,
+                            downloads: [entry.locator],
+                          });
+                        }
+                      }
+                    : undefined
                 }
                 onPaste={pasteSelection}
                 canPaste={canPasteHere}
@@ -1296,7 +1321,10 @@ export default function App() {
                 totalCount={entriesQuery.total}
                 loadedCount={entries.length}
                 totalIsExact={entriesQuery.totalIsExact}
+                hasNextPage={entriesQuery.hasNextPage}
                 isFetching={entriesQuery.isFetching}
+                sort={sort}
+                pastePending={pasteBusy}
                 selectedEntries={selectedEntries}
                 clipboardMode={clipboard?.mode ?? null}
                 clipboardCount={clipboard?.entries.length ?? 0}
@@ -1310,7 +1338,11 @@ export default function App() {
             reviewSettingsFrom === "photo-review") &&
             directoryReview && (
               <div
-                className="photography-page review-page"
+                className={
+                  page === "settings"
+                    ? "hidden"
+                    : "photography-page review-page flex min-h-0 flex-1 flex-col overflow-hidden"
+                }
                 hidden={page === "settings"}
               >
                 <DirectoryPhotoReview
@@ -1323,14 +1355,18 @@ export default function App() {
           {(page === "photo-library" ||
             reviewSettingsFrom === "photo-library") && (
             <div
-              className="photography-page review-page"
+              className={
+                page === "settings"
+                  ? "hidden"
+                  : "photography-page review-page flex min-h-0 flex-1 flex-col overflow-hidden"
+              }
               hidden={page === "settings"}
             >
               <PhotoLibraryPage />
             </div>
           )}
           {page === "photo-import" && (
-            <div className="photography-page">
+            <div className="photography-page flex min-h-0 flex-1 flex-col overflow-hidden">
               <PhotoImportPage />
             </div>
           )}

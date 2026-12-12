@@ -1,9 +1,9 @@
 import type { Submenu } from "@tauri-apps/api/menu";
 import { create } from "zustand";
-import { desktop } from "./api";
+import { isTauri } from "@/lib/ipc";
 
 export const windowsDesktop =
-  desktop && navigator.platform.toLowerCase().includes("win");
+  isTauri() && navigator.platform.toLowerCase().includes("win");
 
 export const useWindowMenu = create<{
   items: { label: string; menu: Submenu }[];

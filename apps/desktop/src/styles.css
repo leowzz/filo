@@ -5,13 +5,7 @@
 @import "./styles/base.css" layer(legacy);
 @import "./styles/shell.css" layer(legacy);
 @import "./styles/browser.css" layer(legacy);
-@import "./styles/pages.css" layer(legacy);
-@import "./styles/dialogs.css" layer(legacy);
-@import "./styles/transfers.css" layer(legacy);
-@import "./styles/utilities.css" layer(legacy);
 @import "./styles/s3-dialog.css" layer(legacy);
 @import "./styles/remote-dialog.css" layer(legacy);
-@import "./styles/advanced.css" layer(legacy);
-@import "./styles/preview.css" layer(legacy);
 @import "./styles/photography.css" layer(legacy);
 @import "./styles/window-chrome.css" layer(legacy);

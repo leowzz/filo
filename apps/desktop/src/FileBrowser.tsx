@@ -34,14 +34,13 @@ import {
   type useDirectoryQuery,
 } from "./useDirectoryQuery";
 import { DetailsPanel } from "./DetailsPanel";
-import { StorageTypeLabel } from "./StorageProvider";
 import { browserRows } from "./browserRows";
 import { DirectoryMenu, type MenuPosition } from "./DirectoryMenu";
 import { BucketPrefixNavigation } from "./BucketPrefixNavigation";
 import { EntryThumbnail } from "@/features/browser/EntryThumbnail";
 import { useFileSelection as useModernFileSelection } from "@/hooks/useFileSelection";
 import { useVirtualList } from "@/hooks/useVirtualList";
-import { formatBytes, formatCount, formatDateTime } from "@/lib/format";
+import { formatBytes, formatDateTime } from "@/lib/format";
 import {
   INSPECTOR_WIDTH_DEFAULT,
   INSPECTOR_WIDTH_MAX,
@@ -97,9 +96,7 @@ export function FileBrowser({
   selection: externalSelection,
   selectedEntries: externalSelectedEntries,
   clipboardMode,
-  clipboardCount,
   clipboardPaths,
-  pastePending,
   onPreview,
   onPaste,
   canPaste,
@@ -125,13 +122,13 @@ export function FileBrowser({
   entriesQuery: ReturnType<typeof useDirectoryQuery>;
   search: string;
   sort: EntrySort;
-  setSort: (sort: EntrySort) => void;
+  setSort: (sort: EntrySort, sortDir?: SortDirection) => void;
   selection: FileSelectionController;
   selectedEntries: Entry[];
   clipboardMode: ClipboardMode | null;
-  clipboardCount: number;
+  clipboardCount?: number;
   clipboardPaths: Set<string>;
-  pastePending: boolean;
+  pastePending?: boolean;
   onPreview: () => void;
   onPaste: () => void;
   canPaste: boolean;
@@ -212,11 +209,12 @@ export function FileBrowser({
             ? "desc"
             : "asc"
           : defaultSortDirection(column);
-      setVolumeSort(volume.id, column, nextDir);
-      if (sort !== column) {
-        setSort(column);
+      if (onSortChange) {
+        onSortChange(column, nextDir);
+      } else {
+        setVolumeSort(volume.id, column, nextDir);
+        setSort(column, nextDir);
       }
-      onSortChange?.(column, nextDir);
     },
     [effectiveSortDir, onSortChange, setSort, setVolumeSort, sort, volume.id],
   );
@@ -310,18 +308,6 @@ export function FileBrowser({
     entriesQuery.isError,
     entriesQuery.fetchNextPage,
   ]);
-
-  const selectedTotalBytes = useMemo(() => {
-    let total = 0;
-    let hasKnown = false;
-    for (const item of selectedEntries) {
-      if (item.kind === "file" && item.size !== null) {
-        total += item.size;
-        hasKnown = true;
-      }
-    }
-    return hasKnown ? total : null;
-  }, [selectedEntries]);
 
   const renderSortIcon = (column: SortableColumn) => {
     if (sort !== column) {
@@ -887,62 +873,6 @@ export function FileBrowser({
           onOptions={onViewOptions}
         />
       )}
-
-      {/* Crisp 26px Hairline Status Bar */}
-      <footer className="flex h-[26px] shrink-0 items-center justify-between gap-3 border-t border-subtle bg-canvas px-3 text-[11px] text-muted tabular-nums select-none">
-        <div className="flex min-w-0 items-center gap-2 truncate">
-          <span>
-            {entriesQuery.hasNextPage
-              ? entriesQuery.totalIsExact
-                ? `已加载 ${formatCount(entries.length)} / ${formatCount(entriesQuery.total)} 项`
-                : `已加载 ${formatCount(entries.length)} 项`
-              : formatCount(entriesQuery.total, "项")}
-          </span>
-          {sort === "provider" && (
-            <Badge size="xs" tone="neutral">
-              快速浏览
-            </Badge>
-          )}
-          {selectedEntries.length > 0 && (
-            <span className="text-secondary">
-              · 已选 {formatCount(selectedEntries.length)} 项
-              {selectedTotalBytes !== null
-                ? ` (${formatBytes(selectedTotalBytes)})`
-                : ""}
-            </span>
-          )}
-          {clipboardMode === "cut" && clipboardCount > 0 && (
-            <Badge size="xs" tone="warning">
-              剪切 {clipboardCount} 项
-            </Badge>
-          )}
-          {clipboardMode === "copy" && clipboardCount > 0 && (
-            <Badge size="xs" tone="accent">
-              已复制 {clipboardCount} 项
-            </Badge>
-          )}
-        </div>
-
-        <div className="flex shrink-0 items-center gap-2">
-          {pastePending && (
-            <Badge size="xs" tone="accent" dot>
-              正在粘贴…
-            </Badge>
-          )}
-          {volume.read_only && (
-            <Badge size="xs" tone="warning">
-              只读
-            </Badge>
-          )}
-          <span className="inline-flex items-center gap-1.5 text-secondary">
-            <span
-              aria-hidden="true"
-              className="h-1.5 w-1.5 rounded-full bg-success"
-            />
-            <StorageTypeLabel volume={volume} />
-          </span>
-        </div>
-      </footer>
     </div>
   );
 }

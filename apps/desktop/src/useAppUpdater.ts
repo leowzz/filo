@@ -2,7 +2,8 @@ import { getVersion } from "@tauri-apps/api/app";
 import { relaunch } from "@tauri-apps/plugin-process";
 import { check, type Update } from "@tauri-apps/plugin-updater";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, desktop } from "./api";
+import { isTauri } from "@/lib/ipc";
+import { api } from "./api";
 import { photoApi } from "./photoApi";
 import { activeTransfer } from "./types";
 import { version as previewVersion } from "../package.json";
@@ -18,7 +19,8 @@ type Phase =
   | "error";
 
 export function useAppUpdater() {
-  const enabled = desktop && !import.meta.env.DEV;
+  const nativeTauri = isTauri();
+  const enabled = nativeTauri && !import.meta.env.DEV;
   const [version, setVersion] = useState(previewVersion);
   const [phase, setPhase] = useState<Phase>("idle");
   const [availableVersion, setAvailableVersion] = useState("");
@@ -57,7 +59,7 @@ export function useAppUpdater() {
   }, [enabled]);
 
   useEffect(() => {
-    if (desktop) void getVersion().then(setVersion).catch(console.error);
+    if (nativeTauri) void getVersion().then(setVersion).catch(console.error);
     // Give initial storage loading priority; development never contacts releases.
     const timer = window.setTimeout(() => void checkForUpdate(), 5_000);
     return () => {

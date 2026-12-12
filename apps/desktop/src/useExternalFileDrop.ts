@@ -1,5 +1,6 @@
 import { useEffect, useEffectEvent, useState, type RefObject } from "react";
-import { desktop, errorMessage } from "./api";
+import { isTauri } from "@/lib/ipc";
+import { errorMessage } from "./api";
 import { listenFileDrop } from "./fileDropEvents";
 
 export function useExternalFileDrop({
@@ -27,7 +28,7 @@ export function useExternalFileDrop({
     onError(errorMessage(error)),
   );
   useEffect(() => {
-    if (!desktop) return;
+    if (!isTauri()) return;
     let stopped = false;
     const listening = Promise.resolve().then(() =>
       listenFileDrop((payload) => {

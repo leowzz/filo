@@ -11,7 +11,6 @@ import {
   SlidersHorizontal,
 } from "lucide-react";
 import { useBrowser } from "./store";
-import { useNavigationStore } from "@/stores";
 import { defaultSortDirection } from "./useDirectoryQuery";
 import type { EntrySort } from "./types";
 import {
@@ -76,8 +75,6 @@ export function DirectoryMenu({
   const toggleGroups = useBrowser((s) => s.toggleGroups);
   const setSort = useBrowser((s) => s.setSort);
 
-  const setVolumeSort = useNavigationStore((s) => s.setVolumeSort);
-
   const favorites = useFolderFavorites((s) => s.favorites);
   const toggleFavorite = useFolderFavorites((s) => s.toggle);
   const pinned = favorites.some((item) => sameFolder(item, folder));
@@ -90,8 +87,7 @@ export function DirectoryMenu({
   }, [onClose, position.trigger]);
 
   const handleSelectSort = (value: EntrySort) => {
-    setVolumeSort(folder.volumeId, value, defaultSortDirection(value));
-    setSort(value);
+    setSort(value, defaultSortDirection(value));
   };
 
   return (

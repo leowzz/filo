@@ -4,7 +4,7 @@ import {
   MoreHorizontal,
 } from "lucide-react";
 import { CheckMenuItem, Menu, MenuItem, Submenu } from "@tauri-apps/api/menu";
-import { desktop } from "./api";
+import { isTauri } from "@/lib/ipc";
 import { useWindowMenu, windowsDesktop } from "./windowChrome";
 import {
   DropdownMenu,
@@ -51,7 +51,7 @@ export function useNativeBrowserMenu(actions: BrowserAction[]) {
     latest.current = actions;
   });
   useEffect(() => {
-    if (!desktop) return;
+    if (!isTauri()) return;
     let stopped = false;
     const resources: { close: () => Promise<void> }[] = [];
     let previous: Menu | null = null;

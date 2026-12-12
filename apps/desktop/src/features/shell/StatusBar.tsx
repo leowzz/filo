@@ -2,25 +2,24 @@ import { Command, LockKeyhole, Scissors, Copy, X } from "lucide-react";
 import { useMemo } from "react";
 import { formatBytes, formatCount } from "@/lib/format";
 import type { ClipboardMode } from "@/fileClipboard";
-import type { Entry, Volume } from "@/types";
+import { StorageTypeLabel } from "@/StorageProvider";
+import type { Entry, EntrySort, Volume } from "@/types";
+import { Badge } from "@/ui";
 
 export interface StatusBarProps {
   volume: Volume;
   totalCount: number;
   loadedCount: number;
   totalIsExact: boolean;
+  hasNextPage?: boolean;
   isFetching: boolean;
+  sort?: EntrySort;
+  pastePending?: boolean;
   selectedEntries: Entry[];
   clipboardMode: ClipboardMode | null;
   clipboardCount: number;
   onClearClipboard: () => void;
   onOpenCommandPalette: () => void;
-}
-
-function storageBadgeLabel(volume: Volume): string {
-  if (volume.root.type === "local") return "本地存储";
-  if (volume.root.type === "s3") return `S3 · ${volume.root.bucket}`;
-  return "远程存储";
 }
 
 function modKeyLabel(): string {
@@ -34,7 +33,10 @@ export function StatusBar({
   totalCount,
   loadedCount,
   totalIsExact,
+  hasNextPage = false,
   isFetching,
+  sort,
+  pastePending = false,
   selectedEntries,
   clipboardMode,
   clipboardCount,
@@ -53,17 +55,27 @@ export function StatusBar({
     return hasFileSize ? total : null;
   }, [selectedEntries]);
 
-  const itemSummary = totalIsExact
-    ? `${formatCount(totalCount)} 项`
-    : `已加载 ${formatCount(loadedCount)}+ 项`;
+  const itemSummary = hasNextPage
+    ? totalIsExact
+      ? `已加载 ${formatCount(loadedCount)} / ${formatCount(totalCount)} 项`
+      : `已加载 ${formatCount(loadedCount)}+ 项`
+    : totalIsExact
+      ? `${formatCount(totalCount)} 项`
+      : `已加载 ${formatCount(loadedCount)}+ 项`;
 
   return (
     <footer
       aria-label="状态栏"
-      className="flex h-6 shrink-0 items-center justify-between gap-3 border-t border-subtle bg-canvas px-3 text-[11px] text-muted select-none"
+      className="flex h-[26px] shrink-0 items-center justify-between gap-3 border-t border-subtle bg-canvas px-3 text-[11px] text-muted select-none"
     >
-      <div className="flex min-w-0 items-center gap-2.5 overflow-hidden">
+      <div className="flex min-w-0 items-center gap-2 overflow-hidden">
         <span className="shrink-0 tabular-nums">{itemSummary}</span>
+
+        {sort === "provider" ? (
+          <Badge size="xs" tone="neutral">
+            快速浏览
+          </Badge>
+        ) : null}
 
         {isFetching ? (
           <span className="shrink-0 text-accent-text">同步中…</span>
@@ -106,13 +118,19 @@ export function StatusBar({
       </div>
 
       <div className="flex shrink-0 items-center gap-2.5">
+        {pastePending ? (
+          <Badge size="xs" tone="accent" dot>
+            正在粘贴…
+          </Badge>
+        ) : null}
+
         <span className="inline-flex items-center gap-1.5 text-secondary">
           <span
             aria-hidden="true"
             className="h-1.5 w-1.5 rounded-full bg-success"
           />
           <span className="max-w-[160px] truncate">
-            {storageBadgeLabel(volume)}
+            <StorageTypeLabel volume={volume} />
           </span>
         </span>
 
