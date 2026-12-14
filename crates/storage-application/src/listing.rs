@@ -414,9 +414,8 @@ mod tests {
         .unwrap();
         assert_eq!(legacy.sort_dir, None);
 
-        let names = |page: EntryPage| -> Vec<String> {
-            page.entries.into_iter().map(|e| e.name).collect()
-        };
+        let names =
+            |page: EntryPage| -> Vec<String> { page.entries.into_iter().map(|e| e.name).collect() };
 
         let name_asc = service
             .list_entries_page(

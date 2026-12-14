@@ -676,7 +676,11 @@ impl SmbBackend {
         })
     }
 
-    async fn list_path_checked(&self, logical: &str, path: &str) -> StorageResult<Vec<StorageEntry>> {
+    async fn list_path_checked(
+        &self,
+        logical: &str,
+        path: &str,
+    ) -> StorageResult<Vec<StorageEntry>> {
         let mut session_guard = self.session.lock().await;
         let SmbSession { client, tree } = &mut *session_guard;
         let entries =

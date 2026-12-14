@@ -507,7 +507,10 @@ mod tests {
         .fetch_optional(&repo.pool)
         .await
         .unwrap();
-        assert_eq!(index_name.as_deref(), Some("idx_transfer_jobs_created_at_id"));
+        assert_eq!(
+            index_name.as_deref(),
+            Some("idx_transfer_jobs_created_at_id")
+        );
 
         let make_job = |state: TransferState, minute: u32| TransferJob {
             id: Uuid::new_v4(),

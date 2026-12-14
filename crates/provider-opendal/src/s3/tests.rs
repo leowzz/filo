@@ -288,7 +288,8 @@ impl TestS3 {
                         if let Some(source) = headers.get("x-amz-copy-source") {
                             let source = format!("/{}", source.trim_start_matches('/'));
                             let src_bytes = &objects[&source];
-                            let slice = if let Some(range) = headers.get("x-amz-copy-source-range") {
+                            let slice = if let Some(range) = headers.get("x-amz-copy-source-range")
+                            {
                                 let bounds = range.strip_prefix("bytes=").unwrap();
                                 let (start, end) = bounds.split_once('-').unwrap();
                                 let start: usize = start.parse().unwrap();
@@ -301,7 +302,8 @@ impl TestS3 {
                             upload_parts.insert(part_num, slice);
                             recorded_part_copies.lock().unwrap().push(part_num);
                             response_etag = Some(etag.clone());
-                            format!("<CopyPartResult><ETag>\"{etag}\"</ETag></CopyPartResult>").into_bytes()
+                            format!("<CopyPartResult><ETag>\"{etag}\"</ETag></CopyPartResult>")
+                                .into_bytes()
                         } else {
                             let etag = format!("{:x}", Md5::digest(&body));
                             upload_parts.insert(part_num, body);
@@ -315,14 +317,26 @@ impl TestS3 {
                                 status = "400 Bad Request";
                                 b"<Error><Code>EntityTooLarge</Code><Message>Your proposed copy exceeds the maximum allowed size</Message></Error>".to_vec()
                             } else {
-                            let source = format!("/{}", source.trim_start_matches('/'));
-                            if let Some(if_match) = headers.get("x-amz-copy-source-if-match") {
-                                recorded_if_matches.lock().unwrap().push(if_match.clone());
-                                let expected =
-                                    etags.get(&source).map(|e| format!("\"{e}\"")).unwrap_or_default();
-                                if if_match != &expected {
-                                    status = "412 Precondition Failed";
-                                    b"<Error><Code>PreconditionFailed</Code></Error>".to_vec()
+                                let source = format!("/{}", source.trim_start_matches('/'));
+                                if let Some(if_match) = headers.get("x-amz-copy-source-if-match") {
+                                    recorded_if_matches.lock().unwrap().push(if_match.clone());
+                                    let expected = etags
+                                        .get(&source)
+                                        .map(|e| format!("\"{e}\""))
+                                        .unwrap_or_default();
+                                    if if_match != &expected {
+                                        status = "412 Precondition Failed";
+                                        b"<Error><Code>PreconditionFailed</Code></Error>".to_vec()
+                                    } else {
+                                        let mut bytes = objects[&source].clone();
+                                        if corrupt && !bytes.is_empty() {
+                                            bytes[0] ^= 1;
+                                        }
+                                        let etag = format!("{:x}", Md5::digest(&bytes));
+                                        etags.insert(path.into(), etag.clone());
+                                        objects.insert(path.into(), bytes);
+                                        format!("<CopyObjectResult><ETag>\"{etag}\"</ETag><LastModified>2026-09-16T00:00:00Z</LastModified></CopyObjectResult>").into_bytes()
+                                    }
                                 } else {
                                     let mut bytes = objects[&source].clone();
                                     if corrupt && !bytes.is_empty() {
@@ -333,16 +347,6 @@ impl TestS3 {
                                     objects.insert(path.into(), bytes);
                                     format!("<CopyObjectResult><ETag>\"{etag}\"</ETag><LastModified>2026-09-16T00:00:00Z</LastModified></CopyObjectResult>").into_bytes()
                                 }
-                            } else {
-                                let mut bytes = objects[&source].clone();
-                                if corrupt && !bytes.is_empty() {
-                                    bytes[0] ^= 1;
-                                }
-                                let etag = format!("{:x}", Md5::digest(&bytes));
-                                etags.insert(path.into(), etag.clone());
-                                objects.insert(path.into(), bytes);
-                                format!("<CopyObjectResult><ETag>\"{etag}\"</ETag><LastModified>2026-09-16T00:00:00Z</LastModified></CopyObjectResult>").into_bytes()
-                            }
                             }
                         } else {
                             if corrupt_upload
@@ -688,7 +692,12 @@ async fn s3_rename_falls_back_to_multipart_copy_on_entity_too_large() {
     let renamed = backend.stat(&target).await.unwrap();
     assert_eq!(renamed.size, Some(payload.len() as u64));
     assert_eq!(
-        backend.operator.read("large-renamed.bin").await.unwrap().to_vec(),
+        backend
+            .operator
+            .read("large-renamed.bin")
+            .await
+            .unwrap()
+            .to_vec(),
         payload
     );
 }

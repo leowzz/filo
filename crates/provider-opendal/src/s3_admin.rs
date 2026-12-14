@@ -524,9 +524,7 @@ impl S3Admin {
                         if matches!(
                             error.as_service_error().and_then(|e| e.code()),
                             Some(
-                                "AccessControlListNotSupported"
-                                    | "AccessDenied"
-                                    | "NotImplemented"
+                                "AccessControlListNotSupported" | "AccessDenied" | "NotImplemented"
                             )
                         ) =>
                     {

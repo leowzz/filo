@@ -1123,12 +1123,16 @@ mod tests {
             ..Metadata::empty()
         };
 
-        assert!(listing_entry_from_metadata(volume_id, "photos", ".", &dir_meta)
-            .unwrap()
-            .is_none());
-        assert!(listing_entry_from_metadata(volume_id, "photos", "..", &dir_meta)
-            .unwrap()
-            .is_none());
+        assert!(
+            listing_entry_from_metadata(volume_id, "photos", ".", &dir_meta)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            listing_entry_from_metadata(volume_id, "photos", "..", &dir_meta)
+                .unwrap()
+                .is_none()
+        );
 
         let file = listing_entry_from_metadata(volume_id, "photos", "shot.jpg", &file_meta)
             .unwrap()
@@ -1159,9 +1163,7 @@ mod tests {
                 .code,
             StorageErrorCode::Unsupported
         );
-        assert!(
-            listing_entry_from_metadata(volume_id, "photos", "../escape", &file_meta).is_err()
-        );
+        assert!(listing_entry_from_metadata(volume_id, "photos", "../escape", &file_meta).is_err());
     }
 
     /// Exercise the provider directly against the disposable asyncssh server

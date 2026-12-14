@@ -120,8 +120,8 @@ pub(crate) fn validate_and_build_client(
     }
     let prefix = normalize_path(prefix)?;
     if let Some(endpoint) = config.endpoint.as_deref().filter(|v| !v.is_empty()) {
-        let url = url::Url::parse(endpoint)
-            .map_err(|_| invalid("Endpoint 必须是完整的 HTTP(S) 地址"))?;
+        let url =
+            url::Url::parse(endpoint).map_err(|_| invalid("Endpoint 必须是完整的 HTTP(S) 地址"))?;
         if !matches!(url.scheme(), "http" | "https")
             || url.host_str().is_none()
             || !url.username().is_empty()

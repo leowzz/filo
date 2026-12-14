@@ -454,7 +454,8 @@ impl StorageBackend for OpenDalLocalBackend {
         let target_path = self.check_locator(target)?;
         self.writable(&source_path)?;
         self.writable(&target_path)?;
-        let (resolved_source, metadata) = self.checked_path_with_metadata(&source_path, false).await?;
+        let (resolved_source, metadata) =
+            self.checked_path_with_metadata(&source_path, false).await?;
         let metadata = metadata.ok_or_else(|| {
             StorageError::new(StorageErrorCode::NotFound, "目录或文件已不存在，请刷新")
         })?;

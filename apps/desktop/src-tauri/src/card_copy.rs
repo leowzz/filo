@@ -296,7 +296,10 @@ fn is_macos_removable_candidate(info: &MacDiskInfo, mount_path: &Path) -> bool {
         .and_then(|n| n.to_str())
         .unwrap_or_default();
     if is_macos_excluded_volume_name(name)
-        || info.volume_name.to_ascii_lowercase().contains("time machine")
+        || info
+            .volume_name
+            .to_ascii_lowercase()
+            .contains("time machine")
         || mount_path.join("Backups.backupdb").exists()
         || mount_path.join("backup_manifest.plist").exists()
     {
@@ -398,7 +401,9 @@ pub async fn list_removable_volumes() -> StorageResult<Vec<RemovableVolume>> {
     {
         tokio::task::spawn_blocking(list_macos_removable_volumes)
             .await
-            .map_err(|_| StorageError::new(StorageErrorCode::Internal, "读取可移动磁盘时任务中断"))?
+            .map_err(|_| {
+                StorageError::new(StorageErrorCode::Internal, "读取可移动磁盘时任务中断")
+            })?
     }
 
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
@@ -587,9 +592,9 @@ fn scan_source_tree(
                 "拷卡已取消，未修改目标目录",
             ));
         }
-        let file_type = entry
-            .file_type()
-            .map_err(|e| StorageError::new(StorageErrorCode::Io, format!("读取文件类型失败：{e}")))?;
+        let file_type = entry.file_type().map_err(|e| {
+            StorageError::new(StorageErrorCode::Io, format!("读取文件类型失败：{e}"))
+        })?;
         if file_type.is_symlink() {
             continue;
         }
@@ -602,9 +607,9 @@ fn scan_source_tree(
             dirs.push(relative);
             scan_source_tree(root, &path, cancelled, dirs, files)?;
         } else if file_type.is_file() {
-            let meta = entry
-                .metadata()
-                .map_err(|e| StorageError::new(StorageErrorCode::Io, format!("读取文件信息失败：{e}")))?;
+            let meta = entry.metadata().map_err(|e| {
+                StorageError::new(StorageErrorCode::Io, format!("读取文件信息失败：{e}"))
+            })?;
             files.push(PlannedFile {
                 source_path: path,
                 relative_path: relative,
@@ -680,7 +685,16 @@ fn clear_readonly_if_needed(path: &Path) {
         if meta.file_type().is_file() {
             let mut perms = meta.permissions();
             if perms.readonly() {
-                perms.set_readonly(false);
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    perms.set_mode(perms.mode() | 0o200);
+                }
+                #[cfg(not(unix))]
+                {
+                    #[allow(clippy::permissions_set_readonly_false)]
+                    perms.set_readonly(false);
+                }
                 let _ = fs::set_permissions(path, perms);
             }
         }
@@ -866,7 +880,10 @@ fn copy_directory_safe(
         let mut tmp_guard = TempFileGuard::new(tmp_path.clone());
 
         let mut reader = File::open(&planned.source_path).map_err(|e| {
-            StorageError::new(StorageErrorCode::Io, format!("无法读取源文件 {rel_display}：{e}"))
+            StorageError::new(
+                StorageErrorCode::Io,
+                format!("无法读取源文件 {rel_display}：{e}"),
+            )
         })?;
         let mut writer = OpenOptions::new()
             .write(true)
@@ -900,13 +917,19 @@ fn copy_directory_safe(
                 return Ok(result);
             }
             let count = reader.read(&mut buffer).map_err(|e| {
-                StorageError::new(StorageErrorCode::Io, format!("读取源文件失败 {rel_display}：{e}"))
+                StorageError::new(
+                    StorageErrorCode::Io,
+                    format!("读取源文件失败 {rel_display}：{e}"),
+                )
             })?;
             if count == 0 {
                 break;
             }
             writer.write_all(&buffer[..count]).map_err(|e| {
-                StorageError::new(StorageErrorCode::Io, format!("写入目标文件失败 {rel_display}：{e}"))
+                StorageError::new(
+                    StorageErrorCode::Io,
+                    format!("写入目标文件失败 {rel_display}：{e}"),
+                )
             })?;
             written += count as u64;
             processed_bytes += count as u64;
@@ -927,7 +950,10 @@ fn copy_directory_safe(
         }
 
         writer.flush().map_err(|e| {
-            StorageError::new(StorageErrorCode::Io, format!("刷新目标文件失败 {rel_display}：{e}"))
+            StorageError::new(
+                StorageErrorCode::Io,
+                format!("刷新目标文件失败 {rel_display}：{e}"),
+            )
         })?;
         if let Some(mtime) = planned.modified {
             let _ = writer.set_modified(mtime);
@@ -1015,7 +1041,10 @@ mod tests {
    Removable Media:           Fixed
 "#;
         let parsed = parse_diskutil_info(internal_root);
-        assert!(!is_macos_removable_candidate(&parsed, Path::new("/Volumes/Macintosh HD")));
+        assert!(!is_macos_removable_candidate(
+            &parsed,
+            Path::new("/Volumes/Macintosh HD")
+        ));
 
         let dmg_mount = r#"
    Device Identifier:         disk5s1
@@ -1029,7 +1058,10 @@ mod tests {
    Removable Media:           Removable
 "#;
         let parsed_dmg = parse_diskutil_info(dmg_mount);
-        assert!(!is_macos_removable_candidate(&parsed_dmg, Path::new("/Volumes/Installer")));
+        assert!(!is_macos_removable_candidate(
+            &parsed_dmg,
+            Path::new("/Volumes/Installer")
+        ));
 
         let sd_card = r#"
    Device Identifier:         disk4s1
@@ -1047,7 +1079,10 @@ mod tests {
         assert_eq!(parsed_sd.total_bytes, 128_000_000_000);
         assert_eq!(parsed_sd.free_bytes, 64_000_000_000);
         assert_eq!(parsed_sd.volume_name, "NIKON Z8");
-        assert!(is_macos_removable_candidate(&parsed_sd, Path::new("/Volumes/NIKON Z8")));
+        assert!(is_macos_removable_candidate(
+            &parsed_sd,
+            Path::new("/Volumes/NIKON Z8")
+        ));
         assert!(!is_macos_removable_candidate(
             &parsed_sd,
             Path::new("/Volumes/com.apple.TimeMachine.localsnapshots")
@@ -1242,7 +1277,10 @@ mod tests {
             .unwrap()
             .flatten()
             .any(|e| e.file_name().to_string_lossy().ends_with(".filo-tmp"));
-        assert!(!leftover_tmp, "cancelled copy must clean up .filo-tmp files");
+        assert!(
+            !leftover_tmp,
+            "cancelled copy must clean up .filo-tmp files"
+        );
         let last = progress_log.lock().unwrap().last().cloned().unwrap();
         assert!(last.done && last.cancelled);
         assert_eq!(last.copied_bytes, 0);

@@ -280,9 +280,10 @@ impl StorageService {
         session_id: Option<Uuid>,
     ) -> StorageResult<()> {
         let needs_directory_progress = self.photo_review_workspace
-            && catalog.sessions.iter().any(|s| {
-                s.directory.is_some() && session_id.is_none_or(|target| s.id == target)
-            });
+            && catalog
+                .sessions
+                .iter()
+                .any(|s| s.directory.is_some() && session_id.is_none_or(|target| s.id == target));
         let mut directory_catalog;
         let catalog = if needs_directory_progress {
             directory_catalog = catalog.clone();

@@ -314,9 +314,7 @@ impl PreviewCache {
             let now = SystemTime::now();
             let (entry_seq, path, prev_accessed, victims) = {
                 let mut guard = cache.state.lock().ok()?;
-                let Some(entry) = guard.entries.get(&key) else {
-                    return None;
-                };
+                let entry = guard.entries.get(&key)?;
                 if guard.is_expired(entry, now) {
                     let expired_path = guard.remove_entry(&key);
                     drop(guard);
@@ -396,10 +394,7 @@ impl PreviewCache {
                     .entries
                     .get(&key)
                     .is_some_and(|existing| existing.seq.is_some_and(|s| s > seq));
-                if guard.generation != generation
-                    || size > guard.settings.max_bytes
-                    || superseded
-                {
+                if guard.generation != generation || size > guard.settings.max_bytes || superseded {
                     drop(guard);
                     let _ = remove_file_if_exists(&path);
                     return Ok(());
